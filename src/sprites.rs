@@ -375,8 +375,106 @@ pub const COIN_FRAMES: [[u64; 16]; 3] = [
     ]),
 ];
 
+/// General-purpose palette for props and effects (pipes, stars, fireballs, emotes).
+pub const EFFECT_PALETTE: [u32; 8] = [
+    0x0000_0000,
+    0xFF22_C55E, // 1 (R): Bright emerald
+    0xFF86_EFAC, // 2 (S): Light green highlight
+    0xFF15_803D, // 3 (B): Deep pipe green
+    0xFF14_1820, // 4 (D): Dark outline / eyes
+    0xFFFA_CC15, // 5 (G): Gold
+    0xFFF8_FAFC, // 6 (W): White shine
+    0xFFFB_7185, // 7 (A): Coral / fireball / heart
+];
+
+pub const PIPE_TOP: [u64; 16] = pack_sprite([
+    ".DDDDDDDDDDDDDD.",
+    "DSSRRRRRRRRRRBDD",
+    "DSWRRWRRRRRRBBBD",
+    "DSSRRRRRRRRRRBDD",
+    "DSSRRRRRRRRRRBDD",
+    ".DDDDDDDDDDDDDD.",
+    "..DSWRRRRRBBBBD.",
+    "..DSWRRRRRBBBBD.",
+    "..DSWRRRRRBBBBD.",
+    "..DSWRRRRRBBBBD.",
+    "..DSWRRRRRBBBBD.",
+    "..DSWRRRRRBBBBD.",
+    "..DSWRRRRRBBBBD.",
+    "..DSWRRRRRBBBBD.",
+    "..DSWRRRRRBBBBD.",
+    "..DSWRRRRRBBBBD.",
+]);
+
+pub const STAR_ITEM: [u64; 16] = pack_sprite([
+    ".......DD.......",
+    "......DGGD......",
+    "......DGGD......",
+    ".....DGWGGD.....",
+    ".DDDDDGWGGDDDDD.",
+    "DGGGGGGGGGGGGGGD",
+    ".DGGGGDGGDGGGGD.",
+    "..DGGGDGGDGGGD..",
+    "...DGGDGGDGGD...",
+    "...DGGGGGGGGD...",
+    "..DGGGGGGGGGGD..",
+    "..DGGGD..DGGGD..",
+    ".DGGGD....DGGGD.",
+    ".DGGD......DGGD.",
+    ".DDD........DDD.",
+    "................",
+]);
+
+pub const FIREBALL_FRAMES: [[u64; 16]; 2] = [
+    pack_sprite([
+        "................",
+        "................",
+        "................",
+        "......DDDD......",
+        ".....DAAAAD.....",
+        "....DAGGGWAD....",
+        "....DAGGWWAD....",
+        "....DAGGGWAD....",
+        ".....DAAAAD.....",
+        "......DDDD......",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+    ]),
+    pack_sprite([
+        "................",
+        "................",
+        "................",
+        "......DDDD......",
+        ".....DGGGGD.....",
+        "....DAWWGGAD....",
+        "....DAGGGWAD....",
+        "....DAAAGGAD....",
+        ".....DAAAAD.....",
+        "......DDDD......",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+    ]),
+];
+
 /// Tiny 5x5 pixel "Z" glyph stored in 25 bits of a `u32` (4 bytes total!).
 pub const GLYPH_Z: u32 = 0b11111_00010_00100_01000_11111;
+
+/// Tiny 5x5 pixel heart glyph stored in 25 bits of a `u32`.
+pub const GLYPH_HEART: u32 = 0b01010_11111_11111_01110_00100;
+
+/// Tiny 5x5 pixel musical eighth-note glyph stored in 25 bits of a `u32`.
+pub const GLYPH_NOTE: u32 = 0b00111_00101_00100_01100_01100;
+
+/// Tiny 5x5 pixel exclamation glyph stored in 25 bits of a `u32`.
+pub const GLYPH_BANG: u32 = 0b00100_00100_00100_00000_00100;
 
 /// Tiny 7x5 "+1" badge stored row-by-row (5 rows of 7 bits).
 pub const GLYPH_PLUS1: [u8; 5] = [
@@ -384,6 +482,15 @@ pub const GLYPH_PLUS1: [u8; 5] = [
     0b111_0_110,
     0b010_0_010,
     0b000_0_010,
+    0b000_0_111,
+];
+
+/// Tiny 7x5 "+3" badge for star bonuses.
+pub const GLYPH_PLUS3: [u8; 5] = [
+    0b010_0_111,
+    0b111_0_001,
+    0b010_0_111,
+    0b000_0_001,
     0b000_0_111,
 ];
 
@@ -395,6 +502,8 @@ mod tests {
     fn sprites_fit_128_bytes_per_frame() {
         assert_eq!(core::mem::size_of_val(&MARIO_IDLE), 128);
         assert_eq!(core::mem::size_of_val(&Q_BLOCK_ACTIVE), 128);
+        assert_eq!(core::mem::size_of_val(&PIPE_TOP), 128);
+        assert_eq!(core::mem::size_of_val(&STAR_ITEM), 128);
         assert_eq!(sample_sprite(&MARIO_IDLE, 4, 0, false), 1); // R
         assert_eq!(sample_sprite(&MARIO_IDLE, 15 - 4, 0, true), 1);
     }

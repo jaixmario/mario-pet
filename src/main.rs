@@ -18,12 +18,16 @@ const WM_APP_TRAY: UINT = WM_APP + 1;
 const TIMER_ANIM: usize = 1;
 const TRAY_UID: UINT = 1;
 
+const CMD_SURPRISE: usize = 3000;
 const CMD_SPAWN_BLOCK: usize = 3001;
 const CMD_NAP_WAKE: usize = 3002;
 const CMD_TOPMOST: usize = 3003;
 const CMD_SHOW_HIDE: usize = 3004;
 const CMD_AUTOSTART: usize = 3005;
 const CMD_RESET_COINS: usize = 3006;
+const CMD_STAR_POWER: usize = 3007;
+const CMD_PIPE_WARP: usize = 3008;
+const CMD_DANCE: usize = 3009;
 const CMD_EXIT: usize = 3099;
 
 const CMD_COSTUME_BASE: usize = 3100;
@@ -253,7 +257,11 @@ fn show_context_menu(state: &mut AppState, screen_x: i32, screen_y: i32) {
         append_menu_str(menu, MF_STRING | MF_GRAYED, 0, coin_str);
         AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
 
+        append_menu_str(menu, MF_STRING, CMD_SURPRISE, "Surprise Me! (Random)");
         append_menu_str(menu, MF_STRING, CMD_SPAWN_BLOCK, "Bonk ? Coin Block!");
+        append_menu_str(menu, MF_STRING, CMD_STAR_POWER, "Star Power!");
+        append_menu_str(menu, MF_STRING, CMD_PIPE_WARP, "Warp Pipe Teleport!");
+        append_menu_str(menu, MF_STRING, CMD_DANCE, "Happy Dance!");
         append_menu_str(
             menu,
             MF_STRING,
@@ -355,8 +363,28 @@ fn handle_command(state: &mut AppState, cmd: usize) {
     let gy = state.ground_y();
     match cmd {
         0 => {}
+        CMD_SURPRISE => {
+            state.pet.trigger_surprise(gy, scale_f);
+            update_anim_timer(state);
+            state.render();
+        }
         CMD_SPAWN_BLOCK => {
-            state.pet.trigger_block_event(gy, scale_f);
+            state.pet.trigger_block_kind(gy, scale_f, false);
+            update_anim_timer(state);
+            state.render();
+        }
+        CMD_STAR_POWER => {
+            state.pet.trigger_star_power(gy, scale_f);
+            update_anim_timer(state);
+            state.render();
+        }
+        CMD_PIPE_WARP => {
+            state.pet.trigger_pipe_warp(gy);
+            update_anim_timer(state);
+            state.render();
+        }
+        CMD_DANCE => {
+            state.pet.trigger_dance(gy);
             update_anim_timer(state);
             state.render();
         }
@@ -569,8 +597,10 @@ unsafe extern "system" fn wnd_proc(
                 state.settings.behavior(),
                 state.geom.scale as f32,
             );
-            if earned {
-                state.settings.add_coin();
+            if earned > 0 {
+                for _ in 0..earned {
+                    state.settings.add_coin();
+                }
                 save_settings(state.settings);
                 manage_tray_icon(
                     state.hwnd,

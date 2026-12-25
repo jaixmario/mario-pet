@@ -1,8 +1,9 @@
 use crate::pet::{MarioPet, PetAction};
 use crate::sprites::{
-    COIN_FRAMES, COSTUMES, Costume, GLYPH_PLUS1, GLYPH_Z, MARIO_BLINK, MARIO_HOLD, MARIO_IDLE,
-    MARIO_JUMP, MARIO_SIT, MARIO_SLEEP, MARIO_WALK_1, MARIO_WALK_2, MARIO_WAVE, Q_BLOCK_ACTIVE,
-    Q_BLOCK_USED, sample_sprite,
+    COIN_FRAMES, COSTUMES, Costume, EFFECT_PALETTE, FIREBALL_FRAMES, GLYPH_BANG, GLYPH_HEART,
+    GLYPH_NOTE, GLYPH_PLUS1, GLYPH_PLUS3, GLYPH_Z, MARIO_BLINK, MARIO_HOLD, MARIO_IDLE, MARIO_JUMP,
+    MARIO_SIT, MARIO_SLEEP, MARIO_WALK_1, MARIO_WALK_2, MARIO_WAVE, PIPE_TOP, Q_BLOCK_ACTIVE,
+    Q_BLOCK_USED, STAR_ITEM, sample_sprite,
 };
 use crate::win32::*;
 use core::ffi::c_void;
@@ -27,7 +28,7 @@ pub fn compute_geometry(px_scale: i32, dpi: u32) -> PetGeometry {
     }
 }
 
-fn draw_sprite_16x16(
+fn draw_sprite_clipped_16x16(
     pixels: &mut [u32],
     w: i32,
     h: i32,
@@ -37,7 +38,9 @@ fn draw_sprite_16x16(
     oy: i32,
     scale: i32,
     flip_x: bool,
+    max_y: i32,
 ) {
+    let y_limit = h.min(max_y);
     for sy in 0..16usize {
         for sx in 0..16usize {
             let idx = sample_sprite(sprite, sx, sy, flip_x) as usize;
@@ -49,7 +52,7 @@ fn draw_sprite_16x16(
             let py0 = oy + (sy as i32) * scale;
             for dy in 0..scale {
                 let py = py0 + dy;
-                if py < 0 || py >= h {
+                if py < 0 || py >= y_limit {
                     continue;
                 }
                 let row_off = (py * w) as usize;
@@ -82,11 +85,20 @@ fn draw_shadow_ellipse(pixels: &mut [u32], w: i32, h: i32, cx: i32, cy: i32, rx:
     }
 }
 
-fn draw_z_bubble(pixels: &mut [u32], w: i32, h: i32, ox: i32, oy: i32, px_sz: i32, color: u32) {
+fn draw_glyph_5x5(
+    pixels: &mut [u32],
+    w: i32,
+    h: i32,
+    glyph: u32,
+    ox: i32,
+    oy: i32,
+    px_sz: i32,
+    color: u32,
+) {
     for row in 0..5usize {
         for col in 0..5usize {
             let bit = 24 - (row * 5 + col);
-            if ((GLYPH_Z >> bit) & 1) != 0 {
+            if ((glyph >> bit) & 1) != 0 {
                 fill_block(
                     pixels,
                     w,
@@ -101,8 +113,17 @@ fn draw_z_bubble(pixels: &mut [u32], w: i32, h: i32, ox: i32, oy: i32, px_sz: i3
     }
 }
 
-fn draw_plus1(pixels: &mut [u32], w: i32, h: i32, ox: i32, oy: i32, px_sz: i32, color: u32) {
-    for (row, &bits) in GLYPH_PLUS1.iter().enumerate() {
+fn draw_badge_7x5(
+    pixels: &mut [u32],
+    w: i32,
+    h: i32,
+    rows: &[u8; 5],
+    ox: i32,
+    oy: i32,
+    px_sz: i32,
+    color: u32,
+) {
+    for (row, &bits) in rows.iter().enumerate() {
         for col in 0..7usize {
             if ((bits >> (6 - col)) & 1) != 0 {
                 fill_block(
@@ -119,15 +140,25 @@ fn draw_plus1(pixels: &mut [u32], w: i32, h: i32, ox: i32, oy: i32, px_sz: i32, 
     }
 }
 
+fn draw_sparkle(pixels: &mut [u32], w: i32, h: i32, cx: i32, cy: i32, sz: i32, color: u32) {
+    fill_rect(pixels, w, h, cx - sz, cy, sz * 3, sz, color);
+    fill_rect(pixels, w, h, cx, cy - sz, sz, sz * 3, color);
+}
+
 #[inline]
 fn fill_block(pixels: &mut [u32], w: i32, h: i32, x0: i32, y0: i32, sz: i32, color: u32) {
-    for dy in 0..sz {
+    fill_rect(pixels, w, h, x0, y0, sz, sz, color);
+}
+
+#[inline]
+fn fill_rect(pixels: &mut [u32], w: i32, h: i32, x0: i32, y0: i32, rw: i32, rh: i32, color: u32) {
+    for dy in 0..rh {
         let py = y0 + dy;
         if py < 0 || py >= h {
             continue;
         }
         let row_off = (py * w) as usize;
-        for dx in 0..sz {
+        for dx in 0..rw {
             let px = x0 + dx;
             if px >= 0 && px < w {
                 pixels[row_off + px as usize] = color;
@@ -136,7 +167,7 @@ fn fill_block(pixels: &mut [u32], w: i32, h: i32, x0: i32, y0: i32, sz: i32, col
     }
 }
 
-/// Renders Mario, optional ? block, coin, and shadow into a transient 32-bit premultiplied ARGB DIB
+/// Renders Mario and active props into a transient 32-bit premultiplied ARGB DIB
 /// and commits via `UpdateLayeredWindow`, freeing all pixel memory immediately.
 pub fn render_pet_window(
     hwnd: HWND,
@@ -145,12 +176,17 @@ pub fn render_pet_window(
     costume_idx: u8,
     ground_y: i32,
 ) {
-    let costume: &Costume = &COSTUMES[(costume_idx as usize).min(COSTUMES.len() - 1)];
+    let active_costume = if pet.star_ticks > 0 {
+        ((costume_idx as u32 + pet.frame_counter / 2) % COSTUMES.len() as u32) as usize
+    } else {
+        (costume_idx as usize).min(COSTUMES.len() - 1)
+    };
+    let costume: &Costume = &COSTUMES[active_costume];
     let s = geom.scale;
     let w = geom.win_w;
     let h = geom.win_h;
 
-    // Anchor window at ground_y during ground actions/local jumps so the ? block stays stationary.
+    // Anchor window at ground_y during ground actions/local jumps so props stay stationary.
     let jump_limit = -(18 * s) as f32;
     let (win_y, local_jump_dy) = if !pet.dragging && pet.y >= (ground_y as f32 + jump_limit) {
         (ground_y, (pet.y - ground_y as f32) as i32)
@@ -188,10 +224,42 @@ pub fn render_pet_window(
 
         let sprite_ox = (w - 16 * s) / 2;
         let base_mario_oy = geom.ground_offset_y - 16 * s;
-        let mario_oy = base_mario_oy + local_jump_dy;
+        let mut mario_oy = base_mario_oy + local_jump_dy;
+        let mut mario_clip_y = h;
+        let mut pipe_oy: Option<i32> = None;
+
+        // Compute warp pipe and vertical clip when entering or exiting a pipe.
+        let full_pipe_top = geom.ground_offset_y - 14 * s;
+        match pet.action {
+            PetAction::PipeEnter => {
+                let t = pet.pipe_ticks as i32;
+                if t <= 10 {
+                    pipe_oy = Some(geom.ground_offset_y - (t * 14 * s) / 10);
+                    mario_oy = base_mario_oy - (t * 14 * s) / 10;
+                } else {
+                    let slide = (t - 10).min(22);
+                    pipe_oy = Some(full_pipe_top);
+                    mario_oy = (full_pipe_top - 16 * s) + (slide * 18 * s) / 22;
+                    mario_clip_y = full_pipe_top + 2 * s;
+                }
+            }
+            PetAction::PipeExit => {
+                let t = pet.pipe_ticks as i32;
+                if t <= 18 {
+                    pipe_oy = Some(full_pipe_top);
+                    mario_oy = full_pipe_top - (t * 16 * s) / 18;
+                    mario_clip_y = full_pipe_top + 2 * s;
+                } else {
+                    let sink = (t - 18).min(12);
+                    pipe_oy = Some(full_pipe_top + (sink * 14 * s) / 12);
+                    mario_oy = (full_pipe_top - 16 * s) + (sink * 14 * s) / 12;
+                }
+            }
+            _ => {}
+        }
 
         // Ground shadow when resting or jumping near the taskbar.
-        if !pet.dragging && win_y == ground_y {
+        if !pet.dragging && win_y == ground_y && pipe_oy.is_none() {
             let shadow_shrink = ((-local_jump_dy) / (3 * s)).min(3);
             draw_shadow_ellipse(
                 pixels,
@@ -204,28 +272,50 @@ pub fn render_pet_window(
             );
         }
 
-        // Draw the coin before the ? block so it emerges from behind the top edge.
+        // Draw coin/star before the ? block so it emerges from behind the top edge.
         let block_y_base = 17 * s;
         if pet.coin_ticks > 0 {
             let age = 26 - (pet.coin_ticks as i32).min(26);
             let coin_y = (block_y_base - 8 * s) - (age * s / 2);
-            let frame = ((pet.frame_counter / 2) as usize) % COIN_FRAMES.len();
-            draw_sprite_16x16(
-                pixels,
-                w,
-                h,
-                &COIN_FRAMES[frame],
-                &COSTUMES[0].colors,
-                sprite_ox,
-                coin_y.max(s),
-                s,
-                false,
-            );
-            if age >= 5 && age <= 24 {
-                draw_plus1(
+            if pet.block_is_star {
+                draw_sprite_clipped_16x16(
                     pixels,
                     w,
                     h,
+                    &STAR_ITEM,
+                    &EFFECT_PALETTE,
+                    sprite_ox,
+                    coin_y.max(s),
+                    s,
+                    false,
+                    h,
+                );
+            } else {
+                let frame = ((pet.frame_counter / 2) as usize) % COIN_FRAMES.len();
+                draw_sprite_clipped_16x16(
+                    pixels,
+                    w,
+                    h,
+                    &COIN_FRAMES[frame],
+                    &COSTUMES[0].colors,
+                    sprite_ox,
+                    coin_y.max(s),
+                    s,
+                    false,
+                    h,
+                );
+            }
+            if age >= 5 && age <= 24 {
+                let badge = if pet.block_is_star {
+                    &GLYPH_PLUS3
+                } else {
+                    &GLYPH_PLUS1
+                };
+                draw_badge_7x5(
+                    pixels,
+                    w,
+                    h,
+                    badge,
                     sprite_ox + 15 * s,
                     (coin_y + 2 * s).max(2 * s),
                     (s / 2).max(1),
@@ -246,7 +336,7 @@ pub fn render_pet_window(
             } else {
                 &Q_BLOCK_ACTIVE
             };
-            draw_sprite_16x16(
+            draw_sprite_clipped_16x16(
                 pixels,
                 w,
                 h,
@@ -256,8 +346,15 @@ pub fn render_pet_window(
                 block_y_base + bump,
                 s,
                 false,
+                h,
             );
         }
+
+        let dance_bounce = if pet.action == PetAction::Dance {
+            -((pet.frame_counter % 4) as i32 * s / 2)
+        } else {
+            0
+        };
 
         let sprite = match pet.action {
             PetAction::Walk => match (pet.frame_counter / 4) % 4 {
@@ -265,10 +362,17 @@ pub fn render_pet_window(
                 2 => &MARIO_WALK_2,
                 _ => &MARIO_IDLE,
             },
+            PetAction::Dance => {
+                if (pet.frame_counter / 2) % 2 == 0 {
+                    &MARIO_WAVE
+                } else {
+                    &MARIO_WALK_1
+                }
+            }
             PetAction::Jump | PetAction::BlockRun | PetAction::Fall => &MARIO_JUMP,
             PetAction::Sit => &MARIO_SIT,
             PetAction::Sleep => &MARIO_SLEEP,
-            PetAction::Wave => {
+            PetAction::Wave | PetAction::PipeExit | PetAction::FireToss => {
                 if (pet.frame_counter / 4) % 2 == 0 {
                     &MARIO_WAVE
                 } else {
@@ -282,7 +386,7 @@ pub fn render_pet_window(
                     &MARIO_JUMP
                 }
             }
-            PetAction::Idle => {
+            PetAction::Idle | PetAction::PipeEnter => {
                 if (pet.frame_counter % 24) == 22 {
                     &MARIO_BLINK
                 } else {
@@ -291,34 +395,129 @@ pub fn render_pet_window(
             }
         };
 
-        draw_sprite_16x16(
+        draw_sprite_clipped_16x16(
             pixels,
             w,
             h,
             sprite,
             &costume.colors,
             sprite_ox,
-            mario_oy,
+            mario_oy + dance_bounce,
             s,
             !pet.facing_right,
+            mario_clip_y,
         );
 
+        // Draw warp pipe over Mario's clipped lower body so he disappears inside it.
+        if let Some(py) = pipe_oy {
+            draw_sprite_clipped_16x16(
+                pixels,
+                w,
+                h,
+                &PIPE_TOP,
+                &EFFECT_PALETTE,
+                sprite_ox,
+                py,
+                s,
+                false,
+                geom.ground_offset_y,
+            );
+        }
+
+        if pet.fire_ticks > 0 {
+            let ff = ((pet.frame_counter / 2) as usize) % FIREBALL_FRAMES.len();
+            draw_sprite_clipped_16x16(
+                pixels,
+                w,
+                h,
+                &FIREBALL_FRAMES[ff],
+                &EFFECT_PALETTE,
+                sprite_ox + pet.fire_x as i32,
+                base_mario_oy + pet.fire_y as i32,
+                s,
+                false,
+                geom.ground_offset_y,
+            );
+        }
+
+        if pet.star_ticks > 0 {
+            let p = (pet.frame_counter % 6) as i32;
+            let sp = (s / 2).max(1);
+            draw_sparkle(
+                pixels,
+                w,
+                h,
+                sprite_ox - s + p * s,
+                mario_oy + 2 * s,
+                sp,
+                0xFFFF_FACC,
+            );
+            draw_sparkle(
+                pixels,
+                w,
+                h,
+                sprite_ox + 15 * s - p * s,
+                mario_oy + 12 * s,
+                sp,
+                0xFFF8_FAFC,
+            );
+        }
+
+        let em_sz = (s / 2).max(1);
         if pet.action == PetAction::Sleep {
             let phase = (pet.frame_counter % 4) as i32;
             let zx = sprite_ox + 13 * s;
             let zy = mario_oy - 2 * s - phase * s;
-            draw_z_bubble(pixels, w, h, zx, zy, (s / 2).max(1), 0xFFE2_E8F0);
+            draw_glyph_5x5(pixels, w, h, GLYPH_Z, zx, zy, em_sz, 0xFFE2_E8F0);
             if phase >= 1 {
-                draw_z_bubble(
+                draw_glyph_5x5(
                     pixels,
                     w,
                     h,
+                    GLYPH_Z,
                     zx + 4 * s,
                     zy - 4 * s,
-                    (s / 2).max(1),
+                    em_sz,
                     0xFF94_A3B8,
                 );
             }
+        } else if pet.action == PetAction::Dance {
+            let bob = ((pet.frame_counter % 4) as i32) * s;
+            draw_glyph_5x5(
+                pixels,
+                w,
+                h,
+                GLYPH_NOTE,
+                sprite_ox + 14 * s,
+                mario_oy - 4 * s - bob,
+                em_sz,
+                0xFF60_A5FA,
+            );
+        }
+
+        if pet.heart_ticks > 0 {
+            let rise = ((22 - pet.heart_ticks as i32) * s) / 3;
+            draw_glyph_5x5(
+                pixels,
+                w,
+                h,
+                GLYPH_HEART,
+                sprite_ox + s,
+                mario_oy - 4 * s - rise,
+                em_sz,
+                0xFFFB_7185,
+            );
+        } else if pet.bang_ticks > 0 {
+            draw_glyph_5x5(
+                pixels,
+                w,
+                h,
+                GLYPH_BANG,
+                sprite_ox + 13 * s,
+                mario_oy - 5 * s,
+                em_sz,
+                0xFFFA_CC15,
+            );
         }
 
         let pt_dst = POINT { x: win_x, y: win_y };
