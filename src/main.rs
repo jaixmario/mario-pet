@@ -15,8 +15,7 @@ use pet::{
 use render::{PetGeometry, compute_geometry, render_pet_window};
 use sprites::{COSTUMES, MARIO_IDLE, sample_sprite};
 use surfaces::{
-    choose_warp_surface, collect_warp_surfaces, find_drop_surface, is_surface_occluded,
-    query_window_surface,
+    choose_warp_surface, collect_warp_surfaces, find_drop_surface, validate_perched_surface,
 };
 use win32::*;
 
@@ -104,33 +103,28 @@ impl AppState {
 
         if self.pet.perched_hwnd != 0 {
             let center_x = self.pet.x as i32 + self.geom.win_w / 2;
-            if let Some(raw_surf) = query_window_surface(self.pet.perched_hwnd) {
-                let eff_top = raw_surf.top.max(min_top);
-                let valid = raw_surf.bottom <= self.work.bottom + 40
-                    && raw_surf.width() >= self.geom.win_w + 8
-                    && eff_top < raw_surf.bottom - 10
-                    && !is_surface_occluded(
-                        self.pet.perched_hwnd,
-                        center_x.clamp(raw_surf.left + 4, raw_surf.right - 4),
-                        eff_top + 4,
-                        self.hwnd,
-                    );
-                if valid {
-                    let dx = raw_surf.left - self.pet.surface_left;
-                    self.pet.x += dx as f32;
-                    let gy = eff_top - self.geom.ground_offset_y;
-                    if !matches!(
-                        self.pet.action,
-                        PetAction::Jump | PetAction::BlockRun | PetAction::Fall
-                    ) {
-                        self.pet.y = gy as f32;
-                    }
-                    self.pet.surface_left = raw_surf.left;
-                    self.pet.surface_top = eff_top;
-                    let max_x = (raw_surf.right - self.geom.win_w).max(raw_surf.left);
-                    self.pet.x = self.pet.x.clamp(raw_surf.left as f32, max_x as f32);
-                    return (raw_surf.left, max_x, gy);
+            if let Some(surf) = validate_perched_surface(
+                self.pet.perched_hwnd,
+                &self.work,
+                self.geom.win_w + 8,
+                min_top,
+                center_x,
+                self.hwnd,
+            ) {
+                let dx = surf.left - self.pet.surface_left;
+                self.pet.x += dx as f32;
+                let gy = surf.top - self.geom.ground_offset_y;
+                if !matches!(
+                    self.pet.action,
+                    PetAction::Jump | PetAction::BlockRun | PetAction::Fall
+                ) {
+                    self.pet.y = gy as f32;
                 }
+                self.pet.surface_left = surf.left;
+                self.pet.surface_top = surf.top;
+                let max_x = (surf.right - self.geom.win_w).max(surf.left);
+                self.pet.x = self.pet.x.clamp(surf.left as f32, max_x as f32);
+                return (surf.left, max_x, gy);
             }
             // Window closed, minimized, maximized, or occluded: drop smoothly.
             self.pet.perched_hwnd = 0;
@@ -626,6 +620,7 @@ unsafe extern "system" fn wnd_proc(
                     let min_top = state.min_perch_top();
                     if let Some(surf) = find_drop_surface(
                         state.hwnd,
+                        &state.work,
                         center_x,
                         feet_y - 16 * state.geom.scale,
                         feet_y + 14 * state.geom.scale,
@@ -703,6 +698,7 @@ unsafe extern "system" fn wnd_proc(
                 let min_top = state.min_perch_top();
                 if let Some(surf) = find_drop_surface(
                     state.hwnd,
+                    &state.work,
                     center_x,
                     prev_feet as i32 - 8 * state.geom.scale,
                     next_feet as i32 + 4,

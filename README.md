@@ -7,7 +7,7 @@ Mario patrols along the top edge of the Windows taskbar and open application/bro
 ## Highlights
 
 - **Pure Win32**: Direct FFI to `user32`, `gdi32`, `dwmapi`, `kernel32`, `advapi32`, and `shell32` — no WebView2, Direct3D, or external crates.
-- **Window & Tab Edge Perching**: Uses `EnumWindows` Z-order + `DWMWA_EXTENDED_FRAME_BOUNDS` so Mario lands flush on visible window top edges, rides along if you move the window, and drops down if the window closes or is covered.
+- **Restored Window Edge Perching**: Uses `EnumWindows` Z-order, `IsZoomed`, and `DWMWA_EXTENDED_FRAME_BOUNDS` so Mario only lands and warps onto visible non-maximized (restored) window top edges and the taskbar, rides along if you move the window, and drops down if maximized, closed, or covered.
 - **Bit-packed pixel art**: 16×16 sprites (Mario frames, warp pipe, `?` block, star, coin, fireball) are packed at compile time at **3 bits per pixel** (`128` bytes per frame in `[u64; 16]`).
 - **Per-pixel alpha**: Rendered via `UpdateLayeredWindow` into a transient 32-bit premultiplied ARGB DIB that is freed immediately after blitting.
 - **Compact state**: Preferences and the persistent coin counter fit inside a single `u64` stored in `HKCU\Software\MarioPetWidget`.

@@ -24,6 +24,35 @@ impl Surface {
     pub const fn width(&self) -> i32 {
         self.right - self.left
     }
+
+    pub const fn height(&self) -> i32 {
+        self.bottom - self.top
+    }
+}
+
+/// Shared predicate ensuring Mario only perches on restored (non-maximized) windows
+/// whose top edge leaves room above it for his sprite on screen.
+pub const fn is_perch_candidate(
+    is_zoomed: bool,
+    surf: &Surface,
+    min_top: i32,
+    min_width: i32,
+    work: &RECT,
+) -> bool {
+    if is_zoomed {
+        return false;
+    }
+    let w = surf.width();
+    let h = surf.height();
+    let work_w = work.right - work.left;
+    let work_h = work.bottom - work.top;
+    let fills_work_area = w >= work_w - 8 && h >= work_h - 8;
+
+    !fills_work_area
+        && w >= min_width
+        && h >= 40
+        && surf.top >= min_top
+        && surf.bottom <= work.bottom + 40
 }
 
 pub fn query_window_surface(hwnd: HWND) -> Option<Surface> {
@@ -67,6 +96,28 @@ pub fn query_window_surface(hwnd: HWND) -> Option<Surface> {
     }
 }
 
+pub fn validate_perched_surface(
+    hwnd: HWND,
+    work: &RECT,
+    min_width: i32,
+    min_top: i32,
+    center_x: i32,
+    self_hwnd: HWND,
+) -> Option<Surface> {
+    if unsafe { IsZoomed(hwnd) != FALSE } {
+        return None;
+    }
+    let surf = query_window_surface(hwnd)?;
+    if !is_perch_candidate(false, &surf, min_top, min_width, work) {
+        return None;
+    }
+    let probe_x = center_x.clamp(surf.left + 4, surf.right - 4);
+    if is_surface_occluded(hwnd, probe_x, surf.top + 4, self_hwnd) {
+        return None;
+    }
+    Some(surf)
+}
+
 fn is_shell_background_window(hwnd: HWND) -> bool {
     let mut cls = [0u16; 32];
     let len = unsafe { GetClassNameW(hwnd, cls.as_mut_ptr(), 32) } as usize;
@@ -97,9 +148,9 @@ fn point_covered(occluders: &[RECT], x: i32, y: i32) -> bool {
 
 struct EnumScan {
     self_hwnd: HWND,
+    work: RECT,
     occluders: [RECT; 32],
     occ_len: usize,
-    // Drop search state
     drop_mode: bool,
     probe_x: i32,
     y_min: i32,
@@ -107,11 +158,8 @@ struct EnumScan {
     min_top: i32,
     min_width: i32,
     best_drop: Option<Surface>,
-    // Warp collection state
-    max_bottom: i32,
     warps: [Surface; 8],
     warp_len: usize,
-    // Occlusion probe state
     check_hwnd: HWND,
     check_x: i32,
     check_y: i32,
@@ -165,33 +213,27 @@ unsafe extern "system" fn enum_scan_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return TRUE;
     }
 
-    let w = surf.width();
-    let h = surf.bottom - surf.top;
-
-    if valid_title && w >= scan.min_width && h >= 40 {
-        let effective_top = surf.top.max(scan.min_top);
-        let probe_y = (effective_top + 2).min(surf.bottom - 2);
+    let is_zoomed = unsafe { IsZoomed(hwnd) != FALSE };
+    if valid_title && is_perch_candidate(is_zoomed, &surf, scan.min_top, scan.min_width, &scan.work)
+    {
+        let probe_y = surf.top + 2;
         if scan.drop_mode {
             let pad = (scan.min_width / 4).max(6);
             let within_x = scan.probe_x >= surf.left + pad && scan.probe_x <= surf.right - pad;
-            let within_y = effective_top >= scan.y_min && effective_top <= scan.y_max;
+            let within_y = surf.top >= scan.y_min && surf.top <= scan.y_max;
             let visible_edge =
                 !point_covered(&scan.occluders[..scan.occ_len], scan.probe_x, probe_y);
             if within_x && within_y && visible_edge {
-                let landed = Surface {
-                    top: effective_top,
-                    ..surf
-                };
                 let is_higher = match scan.best_drop {
-                    Some(prev) => landed.top < prev.top,
+                    Some(prev) => surf.top < prev.top,
                     None => true,
                 };
                 if is_higher {
-                    scan.best_drop = Some(landed);
+                    scan.best_drop = Some(surf);
                 }
             }
-        } else if surf.bottom <= scan.max_bottom + 40 && scan.warp_len < scan.warps.len() {
-            // Check 3 sample points along the top/tab edge so partially visible windows qualify.
+        } else if scan.warp_len < scan.warps.len() {
+            let w = surf.width();
             let p1 = surf.left + w / 4;
             let p2 = surf.left + w / 2;
             let p3 = surf.left + (w * 3) / 4;
@@ -200,26 +242,24 @@ unsafe extern "system" fn enum_scan_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
                 || !point_covered(occ, p2, probe_y)
                 || !point_covered(occ, p3, probe_y)
             {
-                scan.warps[scan.warp_len] = Surface {
-                    top: effective_top,
-                    ..surf
-                };
+                scan.warps[scan.warp_len] = surf;
                 scan.warp_len += 1;
             }
         }
     }
 
-    // Track opaque-sized windows as occluders so windows buried underneath aren't targeted.
-    if valid_title && w >= 120 && h >= 40 {
+    // Track opaque windows (including maximized ones) as occluders so buried windows are skipped.
+    if valid_title && surf.width() >= 120 && surf.height() >= 40 {
         scan.push_occluder(&surf);
     }
 
     TRUE
 }
 
-fn new_scan(self_hwnd: HWND, min_top: i32, min_width: i32) -> EnumScan {
+fn new_scan(self_hwnd: HWND, work: RECT, min_top: i32, min_width: i32) -> EnumScan {
     EnumScan {
         self_hwnd,
+        work,
         occluders: [RECT::default(); 32],
         occ_len: 0,
         drop_mode: false,
@@ -229,7 +269,6 @@ fn new_scan(self_hwnd: HWND, min_top: i32, min_width: i32) -> EnumScan {
         min_top,
         min_width,
         best_drop: None,
-        max_bottom: 0,
         warps: [Surface::default(); 8],
         warp_len: 0,
         check_hwnd: 0,
@@ -239,16 +278,17 @@ fn new_scan(self_hwnd: HWND, min_top: i32, min_width: i32) -> EnumScan {
     }
 }
 
-/// Finds the highest visible window top edge directly beneath `probe_x` within `[y_min, y_max]`.
+/// Finds the highest visible non-maximized window top edge beneath `probe_x` in `[y_min, y_max]`.
 pub fn find_drop_surface(
     self_hwnd: HWND,
+    work: &RECT,
     probe_x: i32,
     y_min: i32,
     y_max: i32,
     min_top: i32,
     win_w: i32,
 ) -> Option<Surface> {
-    let mut scan = new_scan(self_hwnd, min_top, win_w);
+    let mut scan = new_scan(self_hwnd, *work, min_top, win_w);
     scan.drop_mode = true;
     scan.probe_x = probe_x;
     scan.y_min = y_min;
@@ -259,7 +299,7 @@ pub fn find_drop_surface(
     scan.best_drop
 }
 
-/// Collects up to 8 visible window surfaces that Mario can warp onto via green pipe.
+/// Collects up to 8 visible non-maximized window surfaces that Mario can warp onto via green pipe.
 pub fn collect_warp_surfaces(
     self_hwnd: HWND,
     work: &RECT,
@@ -267,8 +307,7 @@ pub fn collect_warp_surfaces(
     min_top: i32,
     out: &mut [Surface; 8],
 ) -> usize {
-    let mut scan = new_scan(self_hwnd, min_top, win_w + 12);
-    scan.max_bottom = work.bottom;
+    let mut scan = new_scan(self_hwnd, *work, min_top, win_w + 12);
     unsafe {
         EnumWindows(Some(enum_scan_proc), &mut scan as *mut EnumScan as LPARAM);
     }
@@ -278,7 +317,7 @@ pub fn collect_warp_surfaces(
 
 /// Returns true if another window above `target_hwnd` covers `(probe_x, probe_y)`.
 pub fn is_surface_occluded(target_hwnd: HWND, probe_x: i32, probe_y: i32, self_hwnd: HWND) -> bool {
-    let mut scan = new_scan(self_hwnd, 0, 0);
+    let mut scan = new_scan(self_hwnd, RECT::default(), 0, 0);
     scan.check_hwnd = target_hwnd;
     scan.check_x = probe_x;
     scan.check_y = probe_y;
@@ -288,7 +327,7 @@ pub fn is_surface_occluded(target_hwnd: HWND, probe_x: i32, probe_y: i32, self_h
     scan.check_occluded
 }
 
-/// Chooses a warp target surface (preferring open windows when on the taskbar, or rotating
+/// Chooses a warp target surface (preferring restored windows when on the taskbar, or rotating
 /// across other windows and the taskbar) and a random horizontal spawn coordinate on it.
 pub fn choose_warp_surface(
     warps: &[Surface],
@@ -326,6 +365,43 @@ pub fn choose_warp_surface(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn perch_filter_rejects_maximized_and_fullscreen() {
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1032,
+        };
+        let normal = Surface {
+            hwnd: 1,
+            left: 200,
+            top: 150,
+            right: 1000,
+            bottom: 700,
+        };
+        assert!(is_perch_candidate(false, &normal, 42, 78, &work));
+        assert!(!is_perch_candidate(true, &normal, 42, 78, &work));
+
+        let fullscreen = Surface {
+            hwnd: 2,
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1032,
+        };
+        assert!(!is_perch_candidate(false, &fullscreen, 42, 78, &work));
+
+        let too_high = Surface {
+            hwnd: 3,
+            left: 100,
+            top: 10,
+            right: 800,
+            bottom: 500,
+        };
+        assert!(!is_perch_candidate(false, &too_high, 42, 78, &work));
+    }
 
     #[test]
     fn warp_selector_prefers_windows_from_taskbar() {

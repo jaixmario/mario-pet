@@ -318,6 +318,7 @@ unsafe extern "system" {
     pub fn IsWindow(hWnd: HWND) -> BOOL;
     pub fn IsWindowVisible(hWnd: HWND) -> BOOL;
     pub fn IsIconic(hWnd: HWND) -> BOOL;
+    pub fn IsZoomed(hWnd: HWND) -> BOOL;
     pub fn GetWindowLongW(hWnd: HWND, nIndex: i32) -> LONG;
     pub fn GetWindowTextLengthW(hWnd: HWND) -> i32;
     pub fn GetClassNameW(hWnd: HWND, lpClassName: *mut u16, nMaxCount: i32) -> i32;
