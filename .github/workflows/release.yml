@@ -1,0 +1,73 @@
+name: Release Installer
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Rust toolchain
+        shell: pwsh
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Run tests
+        shell: pwsh
+        run: |
+          cargo test
+          cargo test --manifest-path installer\Cargo.toml
+
+      - name: Build widget and standalone installer
+        shell: pwsh
+        run: .\package.ps1
+
+      - name: Prepare release assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target\release\mario-widget.exe dist\mario-widget.exe
+          Copy-Item installer\target\release\mario-setup.exe dist\mario-setup.exe
+          Get-FileHash dist\mario-setup.exe, dist\mario-widget.exe -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)" } |
+            Set-Content -Encoding ascii dist\checksums.txt
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mario-pet-windows-x64
+          path: dist/*
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { $env:INPUT_TAG }
+          if ([string]::IsNullOrWhiteSpace($tag)) { throw "Release tag cannot be empty." }
+          cmd /c "gh release view `"$tag`" >nul 2>&1"
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag dist\mario-setup.exe dist\mario-widget.exe dist\checksums.txt --clobber
+          } else {
+            gh release create $tag dist\mario-setup.exe dist\mario-widget.exe dist\checksums.txt `
+              --title "Mario Desktop Pet $tag" `
+              --generate-notes
+          }

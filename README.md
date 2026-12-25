@@ -52,7 +52,8 @@ Silent CLI flags are also supported:
 ## Project Layout
 
 ```text
-installer/  Pure-native Win32 installer & uninstaller (mario-setup.exe)
+.github/workflows/release.yml  Builds and publishes mario-setup.exe on v* tags or manual dispatch
+installer/                     Pure-native Win32 installer & uninstaller (mario-setup.exe)
 src/
   main.rs     Window loop, drag/drop, tray icon, and context menu
   pet.rs      Physics, autonomous state machine, and packed settings
