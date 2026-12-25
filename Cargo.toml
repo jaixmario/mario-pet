@@ -1,0 +1,15 @@
+[package]
+name = "mario-widget"
+version = "0.1.0"
+edition = "2024"
+description = "Pure-native Win32 Mario desktop companion in Rust with bit-packed sprites and minimal memory footprint"
+license = "MIT"
+
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
