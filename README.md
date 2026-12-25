@@ -25,7 +25,7 @@ Mario patrols along the top edge of the Windows taskbar and open application/bro
   - **Behaviors**: Patrol Taskbar, Stay & Chill, Follow Cursor
   - **Options**: Always on Top, Launch at Windows Startup, Reset Coin Counter
 
-## Building
+## Building & Packaging
 
 Requires Rust (`x86_64-pc-windows-msvc`) and the Windows SDK / MSVC linker:
 
@@ -35,9 +35,24 @@ cargo build --release
 .\target\release\mario-widget.exe
 ```
 
+To build the single-file standalone Windows installer (`mario-setup.exe`) with the embedded widget, startup registration, shortcuts, and built-in uninstaller (`uninstall.exe` / Windows Installed Apps integration):
+
+```powershell
+.\package.ps1
+.\installer\target\release\mario-setup.exe
+```
+
+Silent CLI flags are also supported:
+
+```powershell
+.\mario-setup.exe --install --dir "$env:LOCALAPPDATA\MarioPet" --quiet
+.\uninstall.exe --uninstall --quiet
+```
+
 ## Project Layout
 
 ```text
+installer/  Pure-native Win32 installer & uninstaller (mario-setup.exe)
 src/
   main.rs     Window loop, drag/drop, tray icon, and context menu
   pet.rs      Physics, autonomous state machine, and packed settings

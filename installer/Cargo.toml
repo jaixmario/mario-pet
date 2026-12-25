@@ -1,0 +1,15 @@
+[package]
+name = "mario-setup"
+version = "0.1.0"
+edition = "2024"
+description = "Pure-native Windows installer and uninstaller for Mario Desktop Pet"
+license = "MIT"
+
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
