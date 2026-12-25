@@ -3,15 +3,21 @@
 mod pet;
 mod render;
 mod sprites;
+mod surfaces;
 mod win32;
 
 use core::ffi::c_void;
 use core::ptr;
 use pet::{
-    Behavior, MarioPet, Settings, is_autostart_enabled, load_settings, save_settings, set_autostart,
+    Behavior, MarioPet, PetAction, Settings, is_autostart_enabled, load_settings, save_settings,
+    set_autostart,
 };
 use render::{PetGeometry, compute_geometry, render_pet_window};
 use sprites::{COSTUMES, MARIO_IDLE, sample_sprite};
+use surfaces::{
+    choose_warp_surface, collect_warp_surfaces, find_drop_surface, is_surface_occluded,
+    query_window_surface,
+};
 use win32::*;
 
 const WM_APP_TRAY: UINT = WM_APP + 1;
@@ -28,6 +34,7 @@ const CMD_RESET_COINS: usize = 3006;
 const CMD_STAR_POWER: usize = 3007;
 const CMD_PIPE_WARP: usize = 3008;
 const CMD_DANCE: usize = 3009;
+const CMD_DROP_TASKBAR: usize = 3010;
 const CMD_EXIT: usize = 3099;
 
 const CMD_COSTUME_BASE: usize = 3100;
@@ -80,7 +87,63 @@ impl AppState {
     }
 
     fn ground_y(&self) -> i32 {
-        self.work.bottom - self.geom.ground_offset_y
+        if self.pet.perched_hwnd != 0 {
+            self.pet.surface_top - self.geom.ground_offset_y
+        } else {
+            self.work.bottom - self.geom.ground_offset_y
+        }
+    }
+
+    fn min_perch_top(&self) -> i32 {
+        self.work.top + 14 * self.geom.scale
+    }
+
+    fn sync_active_surface(&mut self) -> (i32, i32, i32) {
+        let taskbar_gy = self.work.bottom - self.geom.ground_offset_y;
+        let min_top = self.min_perch_top();
+
+        if self.pet.perched_hwnd != 0 {
+            let center_x = self.pet.x as i32 + self.geom.win_w / 2;
+            if let Some(raw_surf) = query_window_surface(self.pet.perched_hwnd) {
+                let eff_top = raw_surf.top.max(min_top);
+                let valid = raw_surf.bottom <= self.work.bottom + 40
+                    && raw_surf.width() >= self.geom.win_w + 8
+                    && eff_top < raw_surf.bottom - 10
+                    && !is_surface_occluded(
+                        self.pet.perched_hwnd,
+                        center_x.clamp(raw_surf.left + 4, raw_surf.right - 4),
+                        eff_top + 4,
+                        self.hwnd,
+                    );
+                if valid {
+                    let dx = raw_surf.left - self.pet.surface_left;
+                    self.pet.x += dx as f32;
+                    let gy = eff_top - self.geom.ground_offset_y;
+                    if !matches!(
+                        self.pet.action,
+                        PetAction::Jump | PetAction::BlockRun | PetAction::Fall
+                    ) {
+                        self.pet.y = gy as f32;
+                    }
+                    self.pet.surface_left = raw_surf.left;
+                    self.pet.surface_top = eff_top;
+                    let max_x = (raw_surf.right - self.geom.win_w).max(raw_surf.left);
+                    self.pet.x = self.pet.x.clamp(raw_surf.left as f32, max_x as f32);
+                    return (raw_surf.left, max_x, gy);
+                }
+            }
+            // Window closed, minimized, maximized, or occluded: drop smoothly.
+            self.pet.perched_hwnd = 0;
+            if !self.pet.dragging
+                && !matches!(self.pet.action, PetAction::PipeEnter | PetAction::PipeExit)
+            {
+                self.pet.vy = 0.0;
+                self.pet.action = PetAction::Fall;
+            }
+        }
+
+        let max_x = (self.work.right - self.geom.win_w).max(self.work.left);
+        (self.work.left, max_x, taskbar_gy)
     }
 
     fn refresh_work_area(&mut self) {
@@ -260,8 +323,16 @@ fn show_context_menu(state: &mut AppState, screen_x: i32, screen_y: i32) {
         append_menu_str(menu, MF_STRING, CMD_SURPRISE, "Surprise Me! (Random)");
         append_menu_str(menu, MF_STRING, CMD_SPAWN_BLOCK, "Bonk ? Coin Block!");
         append_menu_str(menu, MF_STRING, CMD_STAR_POWER, "Star Power!");
-        append_menu_str(menu, MF_STRING, CMD_PIPE_WARP, "Warp Pipe Teleport!");
+        append_menu_str(
+            menu,
+            MF_STRING,
+            CMD_PIPE_WARP,
+            "Warp Pipe to Window / Taskbar!",
+        );
         append_menu_str(menu, MF_STRING, CMD_DANCE, "Happy Dance!");
+        if state.pet.perched_hwnd != 0 {
+            append_menu_str(menu, MF_STRING, CMD_DROP_TASKBAR, "Drop to Taskbar");
+        }
         append_menu_str(
             menu,
             MF_STRING,
@@ -385,6 +456,13 @@ fn handle_command(state: &mut AppState, cmd: usize) {
         }
         CMD_DANCE => {
             state.pet.trigger_dance(gy);
+            update_anim_timer(state);
+            state.render();
+        }
+        CMD_DROP_TASKBAR => {
+            state.pet.perched_hwnd = 0;
+            state.pet.vy = 0.0;
+            state.pet.action = PetAction::Fall;
             update_anim_timer(state);
             state.render();
         }
@@ -528,9 +606,9 @@ unsafe extern "system" fn wnd_proc(
             if state.pet.dragging {
                 state.pet.dragging = false;
                 unsafe { ReleaseCapture() };
-                let gy = state.ground_y();
                 let scale_f = state.geom.scale as f32;
                 if !state.moved_during_drag {
+                    let gy = state.ground_y();
                     state.pet.trigger_happy_hop(gy, scale_f);
                     state.settings.add_coin();
                     save_settings(state.settings);
@@ -541,8 +619,32 @@ unsafe extern "system" fn wnd_proc(
                         state.settings.coins(),
                     );
                 } else {
-                    state.pet.vy = 0.0;
-                    state.pet.action = pet::PetAction::Fall;
+                    state.refresh_work_area();
+                    state.pet.perched_hwnd = 0;
+                    let feet_y = state.pet.y as i32 + state.geom.ground_offset_y;
+                    let center_x = state.pet.x as i32 + state.geom.win_w / 2;
+                    let min_top = state.min_perch_top();
+                    if let Some(surf) = find_drop_surface(
+                        state.hwnd,
+                        center_x,
+                        feet_y - 16 * state.geom.scale,
+                        feet_y + 14 * state.geom.scale,
+                        min_top,
+                        state.geom.win_w,
+                    ) {
+                        let gy = surf.top - state.geom.ground_offset_y;
+                        state.pet.x = state.pet.x.clamp(
+                            surf.left as f32,
+                            (surf.right - state.geom.win_w).max(surf.left) as f32,
+                        );
+                        state.pet.land_on(surf.hwnd, surf.left, surf.top, gy);
+                    } else if feet_y >= state.work.bottom {
+                        let gy = state.work.bottom - state.geom.ground_offset_y;
+                        state.pet.land_on(0, state.work.left, state.work.bottom, gy);
+                    } else {
+                        state.pet.vy = 0.0;
+                        state.pet.action = pet::PetAction::Fall;
+                    }
                     state.settings.set_last_x(state.pet.x as i32);
                     save_settings(state.settings);
                 }
@@ -586,19 +688,61 @@ unsafe extern "system" fn wnd_proc(
             }
             let mut cur = POINT::default();
             unsafe { GetCursorPos(&mut cur) };
-            let min_x = state.work.left;
-            let max_x = (state.work.right - state.geom.win_w).max(min_x);
-            let gy = state.ground_y();
-            let earned = state.pet.step(
+            let (min_x, max_x, gy) = state.sync_active_surface();
+            let res = state.pet.step(
                 min_x,
                 max_x,
                 gy,
+                state.geom.ground_offset_y,
                 cur.x,
                 state.settings.behavior(),
                 state.geom.scale as f32,
             );
-            if earned > 0 {
-                for _ in 0..earned {
+            if let Some((prev_feet, next_feet)) = res.fall_sweep {
+                let center_x = state.pet.x as i32 + state.geom.win_w / 2;
+                let min_top = state.min_perch_top();
+                if let Some(surf) = find_drop_surface(
+                    state.hwnd,
+                    center_x,
+                    prev_feet as i32 - 8 * state.geom.scale,
+                    next_feet as i32 + 4,
+                    min_top,
+                    state.geom.win_w,
+                ) {
+                    let new_gy = surf.top - state.geom.ground_offset_y;
+                    state.pet.x = state.pet.x.clamp(
+                        surf.left as f32,
+                        (surf.right - state.geom.win_w).max(surf.left) as f32,
+                    );
+                    state.pet.land_on(surf.hwnd, surf.left, surf.top, new_gy);
+                }
+            }
+            if res.pipe_warped {
+                let mut warps = [surfaces::Surface::default(); 8];
+                let min_top = state.min_perch_top();
+                let count = collect_warp_surfaces(
+                    state.hwnd,
+                    &state.work,
+                    state.geom.win_w,
+                    min_top,
+                    &mut warps,
+                );
+                let rng = state.pet.next_rand();
+                let (target, spawn_x) = choose_warp_surface(
+                    &warps[..count],
+                    &state.work,
+                    state.pet.perched_hwnd,
+                    state.geom.win_w,
+                    rng,
+                );
+                state.pet.perched_hwnd = target.hwnd;
+                state.pet.surface_left = target.left;
+                state.pet.surface_top = target.top;
+                state.pet.x = spawn_x as f32;
+                state.pet.y = (target.top - state.geom.ground_offset_y) as f32;
+            }
+            if res.coins > 0 {
+                for _ in 0..res.coins {
                     state.settings.add_coin();
                 }
                 save_settings(state.settings);

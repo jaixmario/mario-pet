@@ -64,7 +64,11 @@ pub const SW_SHOW: i32 = 5;
 pub const SW_HIDE: i32 = 0;
 
 pub const SPI_GETWORKAREA: UINT = 0x0030;
+pub const GWL_EXSTYLE: i32 = -20;
 pub const GWLP_USERDATA: i32 = -21;
+
+pub const DWMWA_EXTENDED_FRAME_BOUNDS: DWORD = 9;
+pub const DWMWA_CLOAKED: DWORD = 14;
 
 pub const IDC_ARROW: usize = 32512;
 pub const IDC_HAND: usize = 32649;
@@ -311,6 +315,16 @@ unsafe extern "system" {
         uFlags: UINT,
     ) -> BOOL;
     pub fn GetWindowRect(hWnd: HWND, lpRect: *mut RECT) -> BOOL;
+    pub fn IsWindow(hWnd: HWND) -> BOOL;
+    pub fn IsWindowVisible(hWnd: HWND) -> BOOL;
+    pub fn IsIconic(hWnd: HWND) -> BOOL;
+    pub fn GetWindowLongW(hWnd: HWND, nIndex: i32) -> LONG;
+    pub fn GetWindowTextLengthW(hWnd: HWND) -> i32;
+    pub fn GetClassNameW(hWnd: HWND, lpClassName: *mut u16, nMaxCount: i32) -> i32;
+    pub fn EnumWindows(
+        lpEnumFunc: Option<unsafe extern "system" fn(HWND, LPARAM) -> BOOL>,
+        lParam: LPARAM,
+    ) -> BOOL;
     pub fn SystemParametersInfoW(
         uiAction: UINT,
         uiParam: UINT,
@@ -416,6 +430,16 @@ unsafe extern "system" {
 #[link(name = "shell32")]
 unsafe extern "system" {
     pub fn Shell_NotifyIconW(dwMessage: DWORD, lpData: *const NOTIFYICONDATAW) -> BOOL;
+}
+
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    pub fn DwmGetWindowAttribute(
+        hwnd: HWND,
+        dwAttribute: DWORD,
+        pvAttribute: *mut c_void,
+        cbAttribute: DWORD,
+    ) -> i32;
 }
 
 pub fn encode_utf16(s: &str, out: &mut [u16]) -> usize {

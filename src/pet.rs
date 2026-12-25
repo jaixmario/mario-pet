@@ -127,6 +127,13 @@ pub enum PetAction {
     Fall,
 }
 
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct StepResult {
+    pub coins: u32,
+    pub pipe_warped: bool,
+    pub fall_sweep: Option<(f32, f32)>,
+}
+
 pub struct MarioPet {
     pub x: f32,
     pub y: f32,
@@ -139,6 +146,11 @@ pub struct MarioPet {
     pub frame_counter: u32,
     pub dragging: bool,
     pub rng_state: u32,
+
+    // Currently perched window top edge (0 = Windows taskbar).
+    pub perched_hwnd: HWND,
+    pub surface_left: i32,
+    pub surface_top: i32,
 
     // ? Block & reward mini-event inside the sprite window
     pub block_active: bool,
@@ -174,6 +186,9 @@ impl MarioPet {
             frame_counter: 0,
             dragging: false,
             rng_state: 0x9E37_79B9,
+            perched_hwnd: 0,
+            surface_left: 0,
+            surface_top: ground_y,
             block_active: false,
             block_used: false,
             block_is_star: false,
@@ -192,13 +207,25 @@ impl MarioPet {
         }
     }
 
-    fn next_rand(&mut self) -> u32 {
+    pub fn next_rand(&mut self) -> u32 {
         let mut x = self.rng_state;
         x ^= x << 13;
         x ^= x >> 17;
         x ^= x << 5;
         self.rng_state = x;
         x
+    }
+
+    pub fn land_on(&mut self, hwnd: HWND, surf_left: i32, surf_top: i32, ground_y: i32) {
+        self.perched_hwnd = hwnd;
+        self.surface_left = surf_left;
+        self.surface_top = surf_top;
+        self.y = ground_y as f32;
+        self.vy = 0.0;
+        self.action = PetAction::Wave;
+        self.ticks_in_action = 0;
+        self.action_duration = 16;
+        self.bang_ticks = 14;
     }
 
     pub fn trigger_block_event(&mut self, ground_y: i32, scale_factor: f32) {
@@ -315,17 +342,18 @@ impl MarioPet {
         self.action_duration = 70;
     }
 
-    /// Advances simulation by 1 tick. Returns coins collected this tick (`0`, `1`, or `3`).
+    /// Advances simulation by 1 tick.
     pub fn step(
         &mut self,
         min_x: i32,
         max_x: i32,
         ground_y: i32,
+        ground_offset_y: i32,
         cursor_x: i32,
         behavior: Behavior,
         scale_factor: f32,
-    ) -> u32 {
-        let mut earned_coins = 0u32;
+    ) -> StepResult {
+        let mut res = StepResult::default();
         self.frame_counter = self.frame_counter.wrapping_add(1);
         self.ticks_in_action = self.ticks_in_action.saturating_add(1);
 
@@ -366,13 +394,29 @@ impl MarioPet {
         if self.dragging {
             self.action = PetAction::Hold;
             self.pipe_ticks = 0;
-            return 0;
+            return res;
         }
 
         let g_y = ground_y as f32;
 
         match self.action {
-            PetAction::Fall | PetAction::Jump => {
+            PetAction::Fall => {
+                let prev_feet = self.y + ground_offset_y as f32;
+                self.vy += 0.45 * scale_factor;
+                self.y += self.vy;
+                let next_feet = self.y + ground_offset_y as f32;
+                if self.y >= g_y {
+                    self.y = g_y;
+                    self.vy = 0.0;
+                    self.perched_hwnd = 0;
+                    self.action = PetAction::Wave;
+                    self.ticks_in_action = 0;
+                    self.action_duration = 16;
+                } else {
+                    res.fall_sweep = Some((prev_feet, next_feet));
+                }
+            }
+            PetAction::Jump => {
                 self.vy += 0.45 * scale_factor;
                 self.y += self.vy;
                 if self.y >= g_y {
@@ -395,9 +439,9 @@ impl MarioPet {
                     if self.block_is_star {
                         self.star_ticks = 95;
                         self.bang_ticks = 22;
-                        earned_coins = 3;
+                        res.coins = 3;
                     } else {
-                        earned_coins = 1;
+                        res.coins = 1;
                     }
                 }
                 if self.y >= g_y {
@@ -453,10 +497,7 @@ impl MarioPet {
             PetAction::PipeEnter => {
                 self.pipe_ticks = self.pipe_ticks.saturating_add(1);
                 if self.ticks_in_action >= self.action_duration {
-                    if behavior == Behavior::Patrol && max_x > min_x {
-                        let span = (max_x - min_x) as u32;
-                        self.x = (min_x as u32 + (self.next_rand() % span)) as f32;
-                    }
+                    res.pipe_warped = true;
                     self.action = PetAction::PipeExit;
                     self.ticks_in_action = 0;
                     self.action_duration = 30;
@@ -480,7 +521,7 @@ impl MarioPet {
                         self.action = PetAction::Walk;
                         self.ticks_in_action = 0;
                         self.action_duration = 40;
-                        return 0;
+                        return res;
                     }
                 }
                 if self.ticks_in_action >= self.action_duration {
@@ -492,7 +533,7 @@ impl MarioPet {
             }
         }
 
-        earned_coins
+        res
     }
 
     fn choose_next_action(&mut self, ground_y: i32, behavior: Behavior, scale_factor: f32) {
@@ -746,23 +787,34 @@ mod tests {
 
         let mut earned = 0;
         for _ in 0..25 {
-            earned += pet.step(0, 1000, 900, 500, Behavior::Patrol, 3.0);
+            earned += pet
+                .step(0, 1000, 900, 171, 500, Behavior::Patrol, 3.0)
+                .coins;
         }
         assert_eq!(earned, 1);
         assert!(pet.block_used);
         assert_eq!(pet.y, 900.0);
 
         pet.trigger_pipe_warp(900);
+        let mut warped = false;
         for _ in 0..70 {
-            pet.step(0, 1000, 900, 500, Behavior::Patrol, 3.0);
+            if pet
+                .step(0, 1000, 900, 171, 500, Behavior::Patrol, 3.0)
+                .pipe_warped
+            {
+                warped = true;
+            }
         }
+        assert!(warped);
         assert_ne!(pet.action, PetAction::PipeEnter);
         assert_ne!(pet.action, PetAction::PipeExit);
 
         pet.trigger_star_power(900, 3.0);
         let mut star_coins = 0;
         for _ in 0..30 {
-            star_coins += pet.step(0, 1000, 900, 500, Behavior::Patrol, 3.0);
+            star_coins += pet
+                .step(0, 1000, 900, 171, 500, Behavior::Patrol, 3.0)
+                .coins;
         }
         assert_eq!(star_coins, 3);
         assert!(pet.star_ticks > 0);
