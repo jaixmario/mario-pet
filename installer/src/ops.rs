@@ -317,7 +317,7 @@ fn register_uninstall_entry(
             reg_set_sz(hkey, "DisplayVersion", "0.1.0");
             reg_set_sz(hkey, "Publisher", "jaideep");
             reg_set_sz(hkey, "InstallLocation", &install_dir.to_string_lossy());
-            reg_set_sz(hkey, "DisplayIcon", &widget_exe.to_string_lossy());
+            reg_set_sz(hkey, "DisplayIcon", &format!("{},0", widget_exe.display()));
             reg_set_sz(
                 hkey,
                 "UninstallString",
