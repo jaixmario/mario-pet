@@ -11,7 +11,7 @@ const SETTINGS_SUBKEY: &str = "Software\\MarioPetWidget";
 const LNK_NAME: &str = "Mario Desktop Pet.lnk";
 
 #[cfg(has_embedded_payload)]
-static EMBEDDED_WIDGET: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "\\payload.bin"));
+static EMBEDDED_WIDGET: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.bin"));
 #[cfg(not(has_embedded_payload))]
 static EMBEDDED_WIDGET: &[u8] = &[];
 

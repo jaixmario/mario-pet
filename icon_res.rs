@@ -91,6 +91,11 @@ fn push_res_entry(buf: &mut Vec<u8>, res_type: u16, res_id: u16, data: &[u8]) {
 }
 
 pub fn write_mario_icon_res(out_path: &Path) {
+    write_mario_res_with_manifest(out_path, None);
+}
+
+#[allow(dead_code)]
+pub fn write_mario_res_with_manifest(out_path: &Path, manifest_path: Option<&Path>) {
     const SIZES: [usize; 5] = [16, 32, 48, 64, 128];
     let mut res = Vec::with_capacity(64 * 1024);
 
@@ -124,5 +129,11 @@ pub fn write_mario_icon_res(out_path: &Path) {
     }
 
     push_res_entry(&mut res, 14, 1, &group); // RT_GROUP_ICON = 14, ID = 1
+
+    if let Some(mpath) = manifest_path {
+        let manifest = std::fs::read(mpath).expect("failed to read app.manifest");
+        push_res_entry(&mut res, 24, 1, &manifest); // RT_MANIFEST = 24, ID = 1
+    }
+
     std::fs::write(out_path, &res).expect("failed to write mario_icon.res");
 }

@@ -1,18 +1,20 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod comments;
 mod pet;
 mod render;
 mod sprites;
 mod surfaces;
 mod win32;
 
+use comments::{AppMonitor, CommentEvent, SpeechPriority};
 use core::ffi::c_void;
 use core::ptr;
 use pet::{
     Behavior, MarioPet, PetAction, Settings, is_autostart_enabled, load_settings, save_settings,
     set_autostart,
 };
-use render::{PetGeometry, compute_geometry, render_pet_window};
+use render::{BubbleCache, PetGeometry, compute_geometry, render_pet_window, update_speech_bubble};
 use sprites::{COSTUMES, MARIO_IDLE, sample_sprite};
 use surfaces::{
     choose_warp_surface, collect_warp_surfaces, find_drop_surface, validate_perched_surface,
@@ -34,6 +36,7 @@ const CMD_STAR_POWER: usize = 3007;
 const CMD_PIPE_WARP: usize = 3008;
 const CMD_DANCE: usize = 3009;
 const CMD_DROP_TASKBAR: usize = 3010;
+const CMD_COMMENTS: usize = 3011;
 const CMD_EXIT: usize = 3099;
 
 const CMD_COSTUME_BASE: usize = 3100;
@@ -42,6 +45,8 @@ const CMD_BEHAVIOR_BASE: usize = 3300;
 
 struct AppState {
     hwnd: HWND,
+    bubble_hwnd: HWND,
+    bubble_cache: BubbleCache,
     settings: Settings,
     pet: MarioPet,
     geom: PetGeometry,
@@ -52,6 +57,8 @@ struct AppState {
     visible: bool,
     tray_icon: HICON,
     cur_timer_ms: u32,
+    app_monitor: AppMonitor,
+    last_app_poll_ms: u64,
 }
 
 impl AppState {
@@ -69,9 +76,14 @@ impl AppState {
         } else {
             (settings.last_x() as i32).clamp(work.left, max_x)
         };
-        let pet = MarioPet::new(init_x, ground_y);
+        let mut pet = MarioPet::new(init_x, ground_y);
+        pet.set_comments_enabled(settings.comments_enabled());
+        let now_ms = unsafe { GetTickCount64() };
+        let initial_fg = unsafe { GetForegroundWindow() };
         Self {
             hwnd: 0,
+            bubble_hwnd: 0,
+            bubble_cache: BubbleCache::default(),
             settings,
             pet,
             geom,
@@ -82,6 +94,8 @@ impl AppState {
             visible: true,
             tray_icon,
             cur_timer_ms: 42,
+            app_monitor: AppMonitor::new(now_ms, initial_fg, 0, 0),
+            last_app_poll_ms: now_ms,
         }
     }
 
@@ -95,6 +109,24 @@ impl AppState {
 
     fn min_perch_top(&self) -> i32 {
         self.work.top + 14 * self.geom.scale
+    }
+
+    fn bubble_bounds(&self) -> RECT {
+        if self.hwnd != 0 {
+            unsafe {
+                let hmon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+                if hmon != 0 {
+                    let mut mi = MONITORINFO {
+                        cbSize: core::mem::size_of::<MONITORINFO>() as DWORD,
+                        ..Default::default()
+                    };
+                    if GetMonitorInfoW(hmon, &mut mi) != FALSE {
+                        return mi.rcWork;
+                    }
+                }
+            }
+        }
+        self.work
     }
 
     fn sync_active_surface(&mut self) -> (i32, i32, i32) {
@@ -127,12 +159,12 @@ impl AppState {
                 return (surf.left, max_x, gy);
             }
             // Window closed, minimized, maximized, or occluded: drop smoothly.
-            self.pet.perched_hwnd = 0;
             if !self.pet.dragging
                 && !matches!(self.pet.action, PetAction::PipeEnter | PetAction::PipeExit)
             {
-                self.pet.vy = 0.0;
-                self.pet.action = PetAction::Fall;
+                self.pet.trigger_fall(true);
+            } else {
+                self.pet.perched_hwnd = 0;
             }
         }
 
@@ -151,13 +183,26 @@ impl AppState {
         }
     }
 
-    fn render(&self) {
+    fn render(&mut self) {
+        let gy = self.ground_y();
         render_pet_window(
             self.hwnd,
             &self.pet,
             &self.geom,
             self.settings.costume(),
-            self.ground_y(),
+            gy,
+        );
+        let bounds = self.bubble_bounds();
+        update_speech_bubble(
+            self.bubble_hwnd,
+            &mut self.bubble_cache,
+            &self.pet,
+            &self.geom,
+            gy,
+            &bounds,
+            self.dpi,
+            self.visible,
+            self.settings.topmost(),
         );
     }
 }
@@ -379,6 +424,17 @@ fn show_context_menu(state: &mut AppState, screen_x: i32, screen_y: i32) {
         append_menu_str(
             menu,
             MF_STRING
+                | if state.settings.comments_enabled() {
+                    MF_CHECKED
+                } else {
+                    0
+                },
+            CMD_COMMENTS,
+            "Funny Hindi Comments",
+        );
+        append_menu_str(
+            menu,
+            MF_STRING
                 | if state.settings.topmost() {
                     MF_CHECKED
                 } else {
@@ -454,9 +510,7 @@ fn handle_command(state: &mut AppState, cmd: usize) {
             state.render();
         }
         CMD_DROP_TASKBAR => {
-            state.pet.perched_hwnd = 0;
-            state.pet.vy = 0.0;
-            state.pet.action = PetAction::Fall;
+            state.pet.trigger_fall(false);
             update_anim_timer(state);
             state.render();
         }
@@ -469,20 +523,43 @@ fn handle_command(state: &mut AppState, cmd: usize) {
             update_anim_timer(state);
             state.render();
         }
+        CMD_COMMENTS => {
+            let v = !state.settings.comments_enabled();
+            state.settings.set_comments_enabled(v);
+            save_settings(state.settings);
+            state.pet.set_comments_enabled(v);
+            if v {
+                state.pet.say(CommentEvent::Startup, SpeechPriority::Interactive, 76);
+            }
+            update_anim_timer(state);
+            state.render();
+        }
         CMD_TOPMOST => {
             let v = !state.settings.topmost();
             state.settings.set_topmost(v);
             save_settings(state.settings);
             unsafe {
+                let z = if v { HWND_TOPMOST } else { HWND_NOTOPMOST };
                 SetWindowPos(
                     state.hwnd,
-                    if v { HWND_TOPMOST } else { HWND_NOTOPMOST },
+                    z,
                     0,
                     0,
                     0,
                     0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                 );
+                if state.bubble_hwnd != 0 {
+                    SetWindowPos(
+                        state.bubble_hwnd,
+                        z,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
             }
         }
         CMD_SHOW_HIDE => {
@@ -490,6 +567,7 @@ fn handle_command(state: &mut AppState, cmd: usize) {
             unsafe {
                 ShowWindow(state.hwnd, if state.visible { SW_SHOW } else { SW_HIDE });
             }
+            state.render();
             update_anim_timer(state);
         }
         CMD_AUTOSTART => {
@@ -505,23 +583,39 @@ fn handle_command(state: &mut AppState, cmd: usize) {
             next.set_size_idx(old.size_idx());
             next.set_behavior(old.behavior());
             next.set_topmost(old.topmost());
+            next.set_comments_enabled(old.comments_enabled());
             state.settings = next;
             save_settings(state.settings);
             manage_tray_icon(state.hwnd, state.tray_icon, NIM_MODIFY, 0);
+            state
+                .pet
+                .say(CommentEvent::ResetCoins, SpeechPriority::Interactive, 76);
+            update_anim_timer(state);
+            state.render();
         }
         CMD_EXIT => {
             unsafe { DestroyWindow(state.hwnd) };
         }
         c if (CMD_COSTUME_BASE..CMD_COSTUME_BASE + COSTUMES.len()).contains(&c) => {
-            state.settings.set_costume((c - CMD_COSTUME_BASE) as u8);
+            let idx = (c - CMD_COSTUME_BASE) as u8;
+            state.settings.set_costume(idx);
             save_settings(state.settings);
+            state
+                .pet
+                .say(CommentEvent::CostumeChange(idx), SpeechPriority::Interactive, 76);
+            update_anim_timer(state);
             state.render();
         }
         c if (CMD_SIZE_BASE..CMD_SIZE_BASE + 3).contains(&c) => {
-            state.settings.set_size_idx((c - CMD_SIZE_BASE) as u8);
+            let idx = (c - CMD_SIZE_BASE) as u8;
+            state.settings.set_size_idx(idx);
             save_settings(state.settings);
             state.geom = compute_geometry(state.settings.pixel_scale(), state.dpi);
             state.pet.y = state.ground_y() as f32;
+            state
+                .pet
+                .say(CommentEvent::SizeChange(idx), SpeechPriority::Interactive, 72);
+            update_anim_timer(state);
             state.render();
             trim_working_set();
         }
@@ -535,6 +629,7 @@ fn handle_command(state: &mut AppState, cmd: usize) {
             save_settings(state.settings);
             state.pet.wake_up(b);
             update_anim_timer(state);
+            state.render();
         }
         _ => {}
     }
@@ -589,6 +684,7 @@ unsafe extern "system" fn wnd_proc(
                 let ny = (pt.y - state.drag_offset.y) as f32;
                 if (nx - state.pet.x).abs() > 3.0 || (ny - state.pet.y).abs() > 3.0 {
                     state.moved_during_drag = true;
+                    state.pet.on_grab_moved();
                 }
                 state.pet.x = nx;
                 state.pet.y = ny;
@@ -598,7 +694,7 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_LBUTTONUP | WM_CAPTURECHANGED => {
             if state.pet.dragging {
-                state.pet.dragging = false;
+                state.pet.release_grab();
                 unsafe { ReleaseCapture() };
                 let scale_f = state.geom.scale as f32;
                 if !state.moved_during_drag {
@@ -637,8 +733,7 @@ unsafe extern "system" fn wnd_proc(
                         let gy = state.work.bottom - state.geom.ground_offset_y;
                         state.pet.land_on(0, state.work.left, state.work.bottom, gy);
                     } else {
-                        state.pet.vy = 0.0;
-                        state.pet.action = pet::PetAction::Fall;
+                        state.pet.trigger_fall(false);
                     }
                     state.settings.set_last_x(state.pet.x as i32);
                     save_settings(state.settings);
@@ -681,6 +776,28 @@ unsafe extern "system" fn wnd_proc(
             if state.pet.frame_counter % 40 == 0 {
                 state.refresh_work_area();
             }
+            let now_ms = unsafe { GetTickCount64() };
+            if now_ms.saturating_sub(state.last_app_poll_ms) >= 350 {
+                state.last_app_poll_ms = now_ms;
+                if state.settings.comments_enabled()
+                    && !state.pet.dragging
+                    && state.pet.action != PetAction::Sleep
+                {
+                    let fg = unsafe { GetForegroundWindow() };
+                    if let Some(kind) =
+                        state
+                            .app_monitor
+                            .poll(now_ms, fg, state.hwnd, state.bubble_hwnd)
+                    {
+                        state.pet.say(
+                            CommentEvent::AppOpened(kind),
+                            SpeechPriority::Interactive,
+                            88,
+                        );
+                    }
+                }
+            }
+
             let mut cur = POINT::default();
             unsafe { GetCursorPos(&mut cur) };
             let (min_x, max_x, gy) = state.sync_active_surface();
@@ -764,6 +881,7 @@ unsafe extern "system" fn wnd_proc(
                 unsafe {
                     ShowWindow(state.hwnd, if state.visible { SW_SHOW } else { SW_HIDE });
                 }
+                state.render();
                 update_anim_timer(state);
             }
             0
@@ -772,6 +890,10 @@ unsafe extern "system" fn wnd_proc(
             state.settings.set_last_x(state.pet.x as i32);
             save_settings(state.settings);
             unsafe { KillTimer(hwnd, TIMER_ANIM) };
+            if state.bubble_hwnd != 0 {
+                unsafe { DestroyWindow(state.bubble_hwnd) };
+                state.bubble_hwnd = 0;
+            }
             manage_tray_icon(hwnd, 0, NIM_DELETE, 0);
             unsafe { PostQuitMessage(0) };
             0
@@ -814,6 +936,24 @@ fn main() {
     };
     unsafe { RegisterClassExW(&wc) };
 
+    let mut bubble_cls_w = [0u16; 32];
+    encode_utf16("MarioSpeechBubbleWindow", &mut bubble_cls_w);
+    let bwc = WNDCLASSEXW {
+        cbSize: core::mem::size_of::<WNDCLASSEXW>() as UINT,
+        style: 0,
+        lpfnWndProc: Some(DefWindowProcW),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: hinst,
+        hIcon: 0,
+        hCursor: unsafe { LoadCursorW(0, IDC_ARROW as *const u16) },
+        hbrBackground: 0,
+        lpszMenuName: ptr::null(),
+        lpszClassName: bubble_cls_w.as_ptr(),
+        hIconSm: 0,
+    };
+    unsafe { RegisterClassExW(&bwc) };
+
     let mut state = Box::new(AppState::new(dpi, tray_icon));
     let mut title_w = [0u16; 32];
     encode_utf16("Mario Desktop Pet", &mut title_w);
@@ -849,6 +989,33 @@ fn main() {
         return;
     }
 
+    let bubble_ex = WS_EX_TOOLWINDOW
+        | WS_EX_LAYERED
+        | WS_EX_TRANSPARENT
+        | WS_EX_NOACTIVATE
+        | if state.settings.topmost() {
+            WS_EX_TOPMOST
+        } else {
+            0
+        };
+    let bubble_hwnd = unsafe {
+        CreateWindowExW(
+            bubble_ex,
+            bubble_cls_w.as_ptr(),
+            ptr::null(),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            0,
+            0,
+            hinst,
+            ptr::null_mut(),
+        )
+    };
+    state.bubble_hwnd = bubble_hwnd;
+
     let win_dpi = unsafe { GetDpiForWindow(hwnd).max(96) };
     if win_dpi != state.dpi {
         state.dpi = win_dpi;
@@ -857,12 +1024,11 @@ fn main() {
     }
 
     manage_tray_icon(hwnd, tray_icon, NIM_ADD, state.settings.coins());
-    let gy = state.ground_y();
-    render_pet_window(hwnd, &state.pet, &state.geom, state.settings.costume(), gy);
     unsafe {
         ShowWindow(hwnd, SW_SHOW);
         SetTimer(hwnd, TIMER_ANIM, state.cur_timer_ms, ptr::null());
     }
+    state.render();
     trim_working_set();
 
     let mut msg = MSG::default();

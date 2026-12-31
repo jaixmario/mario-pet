@@ -25,14 +25,18 @@ pub type HMENU = isize;
 pub type HINSTANCE = isize;
 pub type HGDIOBJ = isize;
 pub type HKEY = isize;
+pub type HFONT = isize;
+pub type HMONITOR = isize;
 
 pub const TRUE: BOOL = 1;
 pub const FALSE: BOOL = 0;
 
 pub const WS_POPUP: DWORD = 0x8000_0000;
 pub const WS_EX_TOPMOST: DWORD = 0x0000_0008;
+pub const WS_EX_TRANSPARENT: DWORD = 0x0000_0020;
 pub const WS_EX_TOOLWINDOW: DWORD = 0x0000_0080;
 pub const WS_EX_LAYERED: DWORD = 0x0008_0000;
+pub const WS_EX_NOACTIVATE: DWORD = 0x0800_0000;
 
 pub const WM_CREATE: UINT = 0x0001;
 pub const WM_DESTROY: UINT = 0x0002;
@@ -58,9 +62,13 @@ pub const HWND_NOTOPMOST: HWND = -2;
 
 pub const SWP_NOSIZE: UINT = 0x0001;
 pub const SWP_NOMOVE: UINT = 0x0002;
+pub const SWP_NOZORDER: UINT = 0x0004;
 pub const SWP_NOACTIVATE: UINT = 0x0010;
+pub const SWP_SHOWWINDOW: UINT = 0x0040;
+pub const SWP_HIDEWINDOW: UINT = 0x0080;
 
 pub const SW_SHOW: i32 = 5;
+pub const SW_SHOWNOACTIVATE: i32 = 4;
 pub const SW_HIDE: i32 = 0;
 
 pub const SPI_GETWORKAREA: UINT = 0x0030;
@@ -76,6 +84,24 @@ pub const ERROR_ALREADY_EXISTS: DWORD = 183;
 
 pub const BI_RGB: DWORD = 0;
 pub const DIB_RGB_COLORS: UINT = 0;
+pub const TRANSPARENT: i32 = 1;
+pub const DEFAULT_CHARSET: DWORD = 1;
+pub const OUT_DEFAULT_PRECIS: DWORD = 0;
+pub const CLIP_DEFAULT_PRECIS: DWORD = 0;
+pub const ANTIALIASED_QUALITY: DWORD = 4;
+pub const CLEARTYPE_QUALITY: DWORD = 5;
+pub const DEFAULT_PITCH: DWORD = 0;
+pub const FF_DONTCARE: DWORD = 0;
+pub const FW_SEMIBOLD: i32 = 600;
+
+pub const DT_LEFT: UINT = 0x0000_0000;
+pub const DT_CENTER: UINT = 0x0000_0001;
+pub const DT_WORDBREAK: UINT = 0x0000_0010;
+pub const DT_CALCRECT: UINT = 0x0000_0400;
+pub const DT_NOPREFIX: UINT = 0x0000_0800;
+
+pub const MONITOR_DEFAULTTONEAREST: DWORD = 2;
+pub const PROCESS_QUERY_LIMITED_INFORMATION: DWORD = 0x1000;
 
 pub const NIM_ADD: DWORD = 0x0000_0000;
 pub const NIM_MODIFY: DWORD = 0x0000_0001;
@@ -238,6 +264,15 @@ pub struct NOTIFYICONDATAW {
     pub hBalloonIcon: HICON,
 }
 
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+pub struct MONITORINFO {
+    pub cbSize: DWORD,
+    pub rcMonitor: RECT,
+    pub rcWork: RECT,
+    pub dwFlags: DWORD,
+}
+
 #[link(name = "kernel32")]
 unsafe extern "system" {
     pub fn GetModuleHandleW(lpModuleName: *const u16) -> HINSTANCE;
@@ -256,6 +291,14 @@ unsafe extern "system" {
     ) -> HANDLE;
     pub fn GetLastError() -> DWORD;
     pub fn GetTickCount64() -> u64;
+    pub fn OpenProcess(dwDesiredAccess: DWORD, bInheritHandle: BOOL, dwProcessId: DWORD) -> HANDLE;
+    pub fn QueryFullProcessImageNameW(
+        hProcess: HANDLE,
+        dwFlags: DWORD,
+        lpExeName: *mut u16,
+        lpdwSize: *mut DWORD,
+    ) -> BOOL;
+    pub fn CloseHandle(hObject: HANDLE) -> BOOL;
 }
 
 #[link(name = "user32")]
@@ -321,7 +364,12 @@ unsafe extern "system" {
     pub fn IsZoomed(hWnd: HWND) -> BOOL;
     pub fn GetWindowLongW(hWnd: HWND, nIndex: i32) -> LONG;
     pub fn GetWindowTextLengthW(hWnd: HWND) -> i32;
+    pub fn GetWindowTextW(hWnd: HWND, lpString: *mut u16, nMaxCount: i32) -> i32;
     pub fn GetClassNameW(hWnd: HWND, lpClassName: *mut u16, nMaxCount: i32) -> i32;
+    pub fn GetForegroundWindow() -> HWND;
+    pub fn GetWindowThreadProcessId(hWnd: HWND, lpdwProcessId: *mut DWORD) -> DWORD;
+    pub fn MonitorFromWindow(hwnd: HWND, dwFlags: DWORD) -> HMONITOR;
+    pub fn GetMonitorInfoW(hMonitor: HMONITOR, lpmi: *mut MONITORINFO) -> BOOL;
     pub fn EnumWindows(
         lpEnumFunc: Option<unsafe extern "system" fn(HWND, LPARAM) -> BOOL>,
         lParam: LPARAM,
@@ -363,6 +411,13 @@ unsafe extern "system" {
     pub fn DestroyIcon(hIcon: HICON) -> BOOL;
     pub fn GetDC(hWnd: HWND) -> HDC;
     pub fn ReleaseDC(hWnd: HWND, hDC: HDC) -> i32;
+    pub fn DrawTextW(
+        hdc: HDC,
+        lpchText: *const u16,
+        cchText: i32,
+        lprc: *mut RECT,
+        format: UINT,
+    ) -> i32;
 }
 
 #[link(name = "gdi32")]
@@ -386,6 +441,25 @@ unsafe extern "system" {
     ) -> HBITMAP;
     pub fn SelectObject(hdc: HDC, h: HGDIOBJ) -> HGDIOBJ;
     pub fn DeleteObject(ho: HGDIOBJ) -> BOOL;
+    pub fn CreateFontW(
+        cHeight: i32,
+        cWidth: i32,
+        cEscapement: i32,
+        cOrientation: i32,
+        cWeight: i32,
+        bItalic: DWORD,
+        bUnderline: DWORD,
+        bStrikeOut: DWORD,
+        iCharSet: DWORD,
+        iOutPrecision: DWORD,
+        iClipPrecision: DWORD,
+        iQuality: DWORD,
+        iPitchAndFamily: DWORD,
+        pszFaceName: *const u16,
+    ) -> HFONT;
+    pub fn SetBkMode(hdc: HDC, mode: i32) -> i32;
+    pub fn SetTextColor(hdc: HDC, color: COLORREF) -> COLORREF;
+    pub fn GdiFlush() -> BOOL;
 }
 
 #[link(name = "advapi32")]

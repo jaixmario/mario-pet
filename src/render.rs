@@ -540,3 +540,573 @@ pub fn render_pet_window(
         ReleaseDC(0, screen_dc);
     }
 }
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct BubblePlacement {
+    pub win_x: i32,
+    pub win_y: i32,
+    pub win_w: i32,
+    pub win_h: i32,
+    pub tail_on_top: bool,
+    pub tail_x: i32,
+}
+
+#[derive(Default)]
+pub struct BubbleCache {
+    pub visible: bool,
+    pub speech_id: u32,
+    pub dpi: u32,
+    pub tail_on_top: bool,
+    pub tail_x: i32,
+    pub win_x: i32,
+    pub win_y: i32,
+    pub win_w: i32,
+    pub win_h: i32,
+}
+
+#[inline]
+fn scale_dpi(v: i32, dpi: u32) -> i32 {
+    ((v * (dpi.max(96) as i32)) + 48) / 96
+}
+
+pub fn compute_bubble_placement(
+    pet: &MarioPet,
+    geom: &PetGeometry,
+    ground_y: i32,
+    bounds: &RECT,
+    box_w: i32,
+    box_h: i32,
+    tail_h: i32,
+    shadow_px: i32,
+    dpi: u32,
+) -> BubblePlacement {
+    let s = geom.scale;
+    let jump_limit = -(18 * s) as f32;
+    let (pet_win_y, local_jump_dy) = if !pet.dragging && pet.y >= (ground_y as f32 + jump_limit) {
+        (ground_y, (pet.y - ground_y as f32) as i32)
+    } else {
+        (pet.y as i32, 0)
+    };
+    let pet_win_x = pet.x as i32;
+    let mario_center_x = pet_win_x + geom.win_w / 2;
+    let mario_oy = (geom.ground_offset_y - 16 * s) + local_jump_dy;
+    let mario_head_y = pet_win_y + mario_oy;
+    let mario_feet_y = mario_head_y + 16 * s;
+
+    let mut anchor_top_y = mario_head_y - 8 * s;
+    if pet.block_active {
+        let block_top_y = pet_win_y + 13 * s;
+        if block_top_y < anchor_top_y {
+            anchor_top_y = block_top_y;
+        }
+    }
+
+    let win_w = box_w + shadow_px;
+    let win_h = box_h + tail_h + shadow_px;
+    let gap = scale_dpi(4, dpi).max(3);
+
+    let above_y = anchor_top_y - win_h - gap;
+    let (win_y, tail_on_top) = if above_y >= bounds.top + 4 {
+        (above_y, false)
+    } else {
+        let below_min = bounds.top + 4;
+        let below_max = (bounds.bottom - win_h - 4).max(below_min);
+        ((mario_feet_y + gap).clamp(below_min, below_max), true)
+    };
+
+    let min_x = bounds.left + 4;
+    let max_x = (bounds.right - win_w - 4).max(min_x);
+    let win_x = (mario_center_x - box_w / 2).clamp(min_x, max_x);
+
+    let tail_margin = scale_dpi(14, dpi).max(12).min(box_w / 2);
+    let tail_x = (mario_center_x - win_x).clamp(tail_margin, (box_w - tail_margin).max(tail_margin));
+
+    BubblePlacement {
+        win_x,
+        win_y,
+        win_w,
+        win_h,
+        tail_on_top,
+        tail_x,
+    }
+}
+
+/// Returns 0 = outside, 1 = border, 2 = interior for a rounded rectangle of `(box_w, box_h)`.
+#[inline]
+fn rounded_box_pixel(x: i32, y: i32, box_w: i32, box_h: i32, r: i32, border: i32) -> u8 {
+    if x < 0 || x >= box_w || y < 0 || y >= box_h {
+        return 0;
+    }
+    let dx = if x < r - 1 {
+        (r - 1) - x
+    } else if x > box_w - r {
+        x - (box_w - r)
+    } else {
+        0
+    };
+    let dy = if y < r - 1 {
+        (r - 1) - y
+    } else if y > box_h - r {
+        y - (box_h - r)
+    } else {
+        0
+    };
+    if dx > 0 && dy > 0 {
+        let d2 = dx * dx + dy * dy;
+        if d2 > r * r {
+            return 0;
+        }
+        let inner_r = (r - border).max(0);
+        if d2 > inner_r * inner_r {
+            1
+        } else {
+            2
+        }
+    } else if x < border || x >= box_w - border || y < border || y >= box_h - border {
+        1
+    } else {
+        2
+    }
+}
+
+#[inline]
+fn set_px_span(pixels: &mut [u32], w: i32, h: i32, x0: i32, x1: i32, py: i32, color: u32) {
+    if py < 0 || py >= h {
+        return;
+    }
+    let row = (py * w) as usize;
+    let lo = x0.max(0);
+    let hi = x1.min(w - 1);
+    for px in lo..=hi {
+        pixels[row + px as usize] = color;
+    }
+}
+
+fn draw_bubble_graphic(
+    pixels: &mut [u32],
+    w: i32,
+    h: i32,
+    box_w: i32,
+    box_h: i32,
+    box_top: i32,
+    tail_h: i32,
+    tail_x: i32,
+    tail_on_top: bool,
+    border: i32,
+    radius: i32,
+    shadow_px: i32,
+) {
+    const COL_SHADOW: u32 = 0x3C00_0000;
+    const COL_BORDER: u32 = 0xFF1E_161A;
+    const COL_FILL: u32 = 0xFFFF_FDF5;
+    const COL_SHADE: u32 = 0xFFEF_EBDC;
+
+    // 1. Soft drop shadow underneath bubble box and tail.
+    for y in 0..box_h {
+        let sy = box_top + y + shadow_px;
+        if sy < 0 || sy >= h {
+            continue;
+        }
+        let row = (sy * w) as usize;
+        for x in 0..box_w {
+            if rounded_box_pixel(x, y, box_w, box_h, radius, border) != 0 {
+                let sx = x + shadow_px;
+                if sx >= 0 && sx < w {
+                    pixels[row + sx as usize] = COL_SHADOW;
+                }
+            }
+        }
+    }
+    for t in 0..tail_h {
+        let (py, hw) = if tail_on_top {
+            (t + shadow_px, t)
+        } else {
+            (box_top + box_h + t + shadow_px, (tail_h - 1 - t).max(0))
+        };
+        set_px_span(
+            pixels,
+            w,
+            h,
+            tail_x - hw - border + 1 + shadow_px,
+            tail_x + hw + border - 1 + shadow_px,
+            py,
+            COL_SHADOW,
+        );
+    }
+
+    // 2. Main rounded bubble body.
+    let shade_y = box_h - border - (border / 2).max(1);
+    for y in 0..box_h {
+        let py = box_top + y;
+        if py < 0 || py >= h {
+            continue;
+        }
+        let row = (py * w) as usize;
+        for x in 0..box_w {
+            let kind = rounded_box_pixel(x, y, box_w, box_h, radius, border);
+            if kind == 1 {
+                pixels[row + x as usize] = COL_BORDER;
+            } else if kind == 2 {
+                pixels[row + x as usize] = if y >= shade_y { COL_SHADE } else { COL_FILL };
+            }
+        }
+    }
+
+    // 3. Pointer tail connecting cleanly into the bubble interior.
+    let mouth_hw = (tail_h - 1).max(1);
+    if tail_on_top {
+        for by in box_top..(box_top + border) {
+            set_px_span(
+                pixels,
+                w,
+                h,
+                tail_x - mouth_hw + 1,
+                tail_x + mouth_hw - 1,
+                by,
+                COL_FILL,
+            );
+        }
+        for t in 0..tail_h {
+            let py = t;
+            let hw = t;
+            if t == 0 {
+                let half_tip = (border / 2).max(1);
+                set_px_span(pixels, w, h, tail_x - half_tip, tail_x + half_tip, py, COL_BORDER);
+            } else {
+                set_px_span(
+                    pixels,
+                    w,
+                    h,
+                    tail_x - hw - border + 1,
+                    tail_x + hw + border - 1,
+                    py,
+                    COL_BORDER,
+                );
+                if hw >= 1 {
+                    set_px_span(pixels, w, h, tail_x - hw + 1, tail_x + hw - 1, py, COL_FILL);
+                }
+            }
+        }
+    } else {
+        for by in (box_top + box_h - border)..(box_top + box_h) {
+            set_px_span(
+                pixels,
+                w,
+                h,
+                tail_x - mouth_hw + 1,
+                tail_x + mouth_hw - 1,
+                by,
+                COL_FILL,
+            );
+        }
+        for t in 0..tail_h {
+            let py = box_top + box_h + t;
+            let hw = (tail_h - 1 - t).max(0);
+            if t == tail_h - 1 {
+                let half_tip = (border / 2).max(1);
+                set_px_span(pixels, w, h, tail_x - half_tip, tail_x + half_tip, py, COL_BORDER);
+            } else {
+                set_px_span(
+                    pixels,
+                    w,
+                    h,
+                    tail_x - hw - border + 1,
+                    tail_x + hw + border - 1,
+                    py,
+                    COL_BORDER,
+                );
+                if hw >= 1 {
+                    set_px_span(pixels, w, h, tail_x - hw + 1, tail_x + hw - 1, py, COL_FILL);
+                }
+            }
+        }
+    }
+}
+
+pub fn update_speech_bubble(
+    bubble_hwnd: HWND,
+    cache: &mut BubbleCache,
+    pet: &MarioPet,
+    geom: &PetGeometry,
+    ground_y: i32,
+    bounds: &RECT,
+    dpi: u32,
+    visible: bool,
+    topmost: bool,
+) {
+    if bubble_hwnd == 0 {
+        return;
+    }
+
+    let Some(text) = (if visible && pet.speech_ticks > 0 {
+        pet.speech_text
+    } else {
+        None
+    }) else {
+        if cache.visible {
+            unsafe { ShowWindow(bubble_hwnd, SW_HIDE) };
+            cache.visible = false;
+        }
+        return;
+    };
+
+    let pad_x = scale_dpi(10, dpi).max(8);
+    let pad_y = scale_dpi(6, dpi).max(5);
+    let border = scale_dpi(2, dpi).max(2);
+    let tail_h = scale_dpi(7, dpi).max(6);
+    let shadow_px = scale_dpi(2, dpi).max(2);
+    let radius = scale_dpi(5, dpi).max(4);
+    let max_text_w = scale_dpi(210, dpi).max(140);
+
+    // Fast path: if text & DPI didn't change and bubble is already shown, check if only position moved.
+    if cache.visible && cache.speech_id == pet.speech_id && cache.dpi == dpi && cache.win_w > 0 {
+        let box_w = cache.win_w - shadow_px;
+        let box_h = cache.win_h - tail_h - shadow_px;
+        let place = compute_bubble_placement(
+            pet, geom, ground_y, bounds, box_w, box_h, tail_h, shadow_px, dpi,
+        );
+        let tail_shifted =
+            place.tail_on_top != cache.tail_on_top || (place.tail_x - cache.tail_x).abs() > 2;
+        if !tail_shifted {
+            if place.win_x != cache.win_x || place.win_y != cache.win_y {
+                unsafe {
+                    SetWindowPos(
+                        bubble_hwnd,
+                        0,
+                        place.win_x,
+                        place.win_y,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                cache.win_x = place.win_x;
+                cache.win_y = place.win_y;
+            }
+            return;
+        }
+    }
+
+    let mut txt_w = [0u16; 192];
+    let txt_len = encode_utf16(text, &mut txt_w);
+    if txt_len == 0 {
+        return;
+    }
+
+    let mut font_name = [0u16; 16];
+    encode_utf16("Segoe UI", &mut font_name);
+
+    unsafe {
+        let screen_dc = GetDC(0);
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        if mem_dc == 0 {
+            ReleaseDC(0, screen_dc);
+            return;
+        }
+
+        let font = CreateFontW(
+            -scale_dpi(13, dpi).max(11),
+            0,
+            0,
+            0,
+            FW_SEMIBOLD,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE,
+            font_name.as_ptr(),
+        );
+        let old_font = if font != 0 { SelectObject(mem_dc, font) } else { 0 };
+
+        let mut calc_rc = RECT {
+            left: 0,
+            top: 0,
+            right: max_text_w,
+            bottom: 0,
+        };
+        DrawTextW(
+            mem_dc,
+            txt_w.as_ptr(),
+            txt_len as i32,
+            &mut calc_rc,
+            DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX,
+        );
+
+        let text_w = calc_rc.right.min(max_text_w).max(scale_dpi(28, dpi));
+        let text_h = calc_rc.bottom.max(scale_dpi(15, dpi));
+        let box_w = text_w + pad_x * 2 + border * 2;
+        let box_h = text_h + pad_y * 2 + border * 2;
+
+        let place = compute_bubble_placement(
+            pet, geom, ground_y, bounds, box_w, box_h, tail_h, shadow_px, dpi,
+        );
+
+        let mut bmi = BITMAPINFO::default();
+        bmi.bmiHeader.biSize = core::mem::size_of::<BITMAPINFOHEADER>() as DWORD;
+        bmi.bmiHeader.biWidth = place.win_w;
+        bmi.bmiHeader.biHeight = -place.win_h;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+
+        let mut bits_ptr: *mut c_void = ptr::null_mut();
+        let hbm = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, 0, 0);
+        if hbm != 0 && !bits_ptr.is_null() {
+            let old_bm = SelectObject(mem_dc, hbm);
+            let pixels = core::slice::from_raw_parts_mut(
+                bits_ptr as *mut u32,
+                (place.win_w * place.win_h) as usize,
+            );
+            pixels.fill(0);
+
+            let box_top = if place.tail_on_top { tail_h } else { 0 };
+            draw_bubble_graphic(
+                pixels,
+                place.win_w,
+                place.win_h,
+                box_w,
+                box_h,
+                box_top,
+                tail_h,
+                place.tail_x,
+                place.tail_on_top,
+                border,
+                radius,
+                shadow_px,
+            );
+
+            let tx0 = border + pad_x;
+            let ty0 = box_top + border + pad_y;
+            let mut draw_rc = RECT {
+                left: tx0,
+                top: ty0,
+                right: tx0 + text_w + 4,
+                bottom: ty0 + text_h + 2,
+            };
+            SetBkMode(mem_dc, TRANSPARENT);
+            SetTextColor(mem_dc, 0x001A_161E);
+            DrawTextW(
+                mem_dc,
+                txt_w.as_ptr(),
+                txt_len as i32,
+                &mut draw_rc,
+                DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
+            );
+            GdiFlush();
+
+            // Restore alpha=0xFF for the interior text area cleared by GDI DrawTextW.
+            let ix0 = (tx0 - 2).max(border);
+            let ix1 = (tx0 + text_w + 4).min(box_w - border);
+            let iy0 = (ty0 - 2).max(box_top + border);
+            let iy1 = (ty0 + text_h + 2).min(box_top + box_h - border);
+            for py in iy0..iy1 {
+                let row = (py * place.win_w) as usize;
+                for px in ix0..ix1 {
+                    pixels[row + px as usize] |= 0xFF00_0000;
+                }
+            }
+
+            let pt_dst = POINT {
+                x: place.win_x,
+                y: place.win_y,
+            };
+            let size = SIZE {
+                cx: place.win_w,
+                cy: place.win_h,
+            };
+            let pt_src = POINT { x: 0, y: 0 };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA,
+            };
+
+            UpdateLayeredWindow(
+                bubble_hwnd,
+                screen_dc,
+                &pt_dst,
+                &size,
+                mem_dc,
+                &pt_src,
+                0,
+                &blend,
+                ULW_ALPHA,
+            );
+
+            SetWindowPos(
+                bubble_hwnd,
+                if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST },
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE
+                    | SWP_NOSIZE
+                    | SWP_NOACTIVATE
+                    | if cache.visible { 0 } else { SWP_SHOWWINDOW },
+            );
+
+            cache.visible = true;
+            cache.speech_id = pet.speech_id;
+            cache.dpi = dpi;
+            cache.tail_on_top = place.tail_on_top;
+            cache.tail_x = place.tail_x;
+            cache.win_x = place.win_x;
+            cache.win_y = place.win_y;
+            cache.win_w = place.win_w;
+            cache.win_h = place.win_h;
+
+            SelectObject(mem_dc, old_bm);
+            DeleteObject(hbm);
+        }
+
+        if old_font != 0 {
+            SelectObject(mem_dc, old_font);
+        }
+        if font != 0 {
+            DeleteObject(font);
+        }
+        DeleteDC(mem_dc);
+        ReleaseDC(0, screen_dc);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bubble_flips_below_when_mario_lifted_near_top_and_clamps_sides() {
+        let geom = compute_geometry(3, 96);
+        let bounds = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1032,
+        };
+        let mut pet = MarioPet::new(200, 1032 - geom.ground_offset_y);
+
+        // Normal position at taskbar -> bubble sits above Mario with downward tail.
+        let p_bottom = compute_bubble_placement(&pet, &geom, 1032 - geom.ground_offset_y, &bounds, 180, 42, 7, 2, 96);
+        assert!(!p_bottom.tail_on_top);
+        assert!(p_bottom.win_y >= 0);
+
+        // Dragged high up near top of screen -> bubble flips below Mario with upward tail!
+        pet.dragging = true;
+        pet.y = -110.0; // Mario's head near top edge of screen (y = -110 + 123 = 13)
+        let p_top = compute_bubble_placement(&pet, &geom, 1032 - geom.ground_offset_y, &bounds, 180, 42, 7, 2, 96);
+        assert!(p_top.tail_on_top);
+        assert!(p_top.win_y >= 13 + 48);
+
+        // Near right edge of screen -> bubble clamps inside screen bounds while tail stays within box.
+        pet.x = 1840.0;
+        let p_right = compute_bubble_placement(&pet, &geom, 1032 - geom.ground_offset_y, &bounds, 180, 42, 7, 2, 96);
+        assert!(p_right.win_x + p_right.win_w <= bounds.right - 4);
+        assert!(p_right.tail_x >= 14 && p_right.tail_x <= 180 - 14);
+    }
+}

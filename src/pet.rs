@@ -1,3 +1,4 @@
+use crate::comments::{CommentEvent, SpeechPriority, pick_comment};
 use crate::win32::*;
 use core::ptr;
 
@@ -22,7 +23,7 @@ pub enum Behavior {
 /// - `19..21` : `size_idx: u8` (`0`=2x, `1`=3x, `2`=4x)
 /// - `21..23` : `behavior: u8` (`0`=Patrol, `1`=Chill, `2`=Follow)
 /// - `23`     : `topmost: bool`
-/// - `24`     : reserved
+/// - `24`     : `comments_muted: bool` (0 = Hindi comments enabled by default)
 /// - `25..57` : `coins: u32`
 /// - `57..64` : `magic: 0x5A`
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -100,6 +101,15 @@ impl Settings {
         self.0 = (self.0 & !(1 << 23)) | ((v as u64) << 23);
     }
 
+    pub const fn comments_enabled(self) -> bool {
+        ((self.0 >> 24) & 1) == 0
+    }
+
+    pub fn set_comments_enabled(&mut self, enabled: bool) {
+        let muted = !enabled;
+        self.0 = (self.0 & !(1 << 24)) | ((muted as u64) << 24);
+    }
+
     pub const fn coins(self) -> u32 {
         ((self.0 >> 25) & 0xFFFF_FFFF) as u32
     }
@@ -156,6 +166,7 @@ pub struct MarioPet {
     pub block_active: bool,
     pub block_used: bool,
     pub block_is_star: bool,
+    pub block_user_triggered: bool,
     pub block_bump_ticks: u8,
     pub block_ttl: u16,
     pub coin_ticks: u8,
@@ -163,6 +174,7 @@ pub struct MarioPet {
     // Extra playful state (pipe warp, star power, fireballs, emotes)
     pub star_ticks: u16,
     pub pipe_ticks: u8, // 0..=30 animation progress
+    pub pipe_user_triggered: bool,
     pub fire_ticks: u8, // >0 while fireball bounces
     pub fire_x: f32,
     pub fire_y: f32,
@@ -170,11 +182,22 @@ pub struct MarioPet {
     pub fire_dir: f32,
     pub heart_ticks: u8,
     pub bang_ticks: u8,
+
+    // Speech bubble state (Hindi/Hinglish witty comments)
+    pub comments_enabled: bool,
+    pub speech_text: Option<&'static str>,
+    pub speech_ticks: u16,
+    pub speech_priority: SpeechPriority,
+    pub speech_id: u32,
+    pub auto_chat_cooldown: u16,
+    pub hold_ticks: u16,
+    pub hold_high_commented: bool,
+    pub grab_said: bool,
 }
 
 impl MarioPet {
     pub fn new(init_x: i32, ground_y: i32) -> Self {
-        Self {
+        let mut pet = Self {
             x: init_x as f32,
             y: ground_y as f32,
             vx: 1.8,
@@ -192,11 +215,13 @@ impl MarioPet {
             block_active: false,
             block_used: false,
             block_is_star: false,
+            block_user_triggered: false,
             block_bump_ticks: 0,
             block_ttl: 0,
             coin_ticks: 0,
             star_ticks: 0,
             pipe_ticks: 0,
+            pipe_user_triggered: false,
             fire_ticks: 0,
             fire_x: 0.0,
             fire_y: 0.0,
@@ -204,7 +229,18 @@ impl MarioPet {
             fire_dir: 1.0,
             heart_ticks: 0,
             bang_ticks: 0,
-        }
+            comments_enabled: true,
+            speech_text: None,
+            speech_ticks: 0,
+            speech_priority: SpeechPriority::Low,
+            speech_id: 0,
+            auto_chat_cooldown: 0,
+            hold_ticks: 0,
+            hold_high_commented: false,
+            grab_said: false,
+        };
+        pet.say(CommentEvent::Startup, SpeechPriority::High, 80);
+        pet
     }
 
     pub fn next_rand(&mut self) -> u32 {
@@ -216,7 +252,59 @@ impl MarioPet {
         x
     }
 
+    pub fn say(&mut self, event: CommentEvent, priority: SpeechPriority, duration_ticks: u16) {
+        if !self.comments_enabled {
+            return;
+        }
+        if self.speech_ticks > 0 && priority < self.speech_priority {
+            return;
+        }
+        if priority <= SpeechPriority::Normal && self.auto_chat_cooldown > 0 {
+            return;
+        }
+        let rng = self.next_rand();
+        let text = pick_comment(event, rng, self.speech_text);
+        self.speech_text = Some(text);
+        self.speech_ticks = duration_ticks;
+        self.speech_priority = priority;
+        self.speech_id = self.speech_id.wrapping_add(1);
+        if priority <= SpeechPriority::Normal {
+            self.auto_chat_cooldown = 160;
+        }
+    }
+
+    pub fn set_comments_enabled(&mut self, enabled: bool) {
+        self.comments_enabled = enabled;
+        if !enabled {
+            self.speech_text = None;
+            self.speech_ticks = 0;
+            self.speech_priority = SpeechPriority::Low;
+            self.speech_id = self.speech_id.wrapping_add(1);
+        }
+    }
+
+    pub fn on_grab_moved(&mut self) {
+        if self.dragging && !self.grab_said {
+            self.grab_said = true;
+            if self.hold_ticks == 0 {
+                self.hold_ticks = 1;
+            }
+            self.say(CommentEvent::Grab, SpeechPriority::Urgent, 85);
+        }
+    }
+
+    pub fn release_grab(&mut self) {
+        self.dragging = false;
+        self.hold_ticks = 0;
+        self.hold_high_commented = false;
+        self.grab_said = false;
+        if self.speech_priority == SpeechPriority::Urgent {
+            self.speech_priority = SpeechPriority::High;
+        }
+    }
+
     pub fn land_on(&mut self, hwnd: HWND, surf_left: i32, surf_top: i32, ground_y: i32) {
+        let hard_fall = self.vy > 2.5;
         self.perched_hwnd = hwnd;
         self.surface_left = surf_left;
         self.surface_top = surf_top;
@@ -226,14 +314,60 @@ impl MarioPet {
         self.ticks_in_action = 0;
         self.action_duration = 16;
         self.bang_ticks = 14;
+        self.hold_ticks = 0;
+        self.hold_high_commented = false;
+        self.grab_said = false;
+        if self.speech_ticks == 0 || self.speech_priority < SpeechPriority::High {
+            if hwnd != 0 {
+                self.say(CommentEvent::LandWindow, SpeechPriority::High, 72);
+            } else if hard_fall {
+                self.say(CommentEvent::LandGround, SpeechPriority::High, 68);
+            }
+        }
+    }
+
+    pub fn trigger_fall(&mut self, window_lost: bool) {
+        self.perched_hwnd = 0;
+        self.vy = 0.0;
+        self.action = PetAction::Fall;
+        self.hold_ticks = 0;
+        self.hold_high_commented = false;
+        self.grab_said = false;
+        let ev = if window_lost {
+            CommentEvent::WindowLost
+        } else {
+            CommentEvent::Fall
+        };
+        if window_lost || self.speech_ticks == 0 || self.speech_priority < SpeechPriority::High {
+            self.say(ev, SpeechPriority::High, 72);
+        }
     }
 
     pub fn trigger_block_event(&mut self, ground_y: i32, scale_factor: f32) {
+        self.trigger_block_event_inner(ground_y, scale_factor, true);
+    }
+
+    fn trigger_block_event_inner(
+        &mut self,
+        ground_y: i32,
+        scale_factor: f32,
+        user_triggered: bool,
+    ) {
         let is_star = (self.next_rand() % 4) == 0;
-        self.trigger_block_kind(ground_y, scale_factor, is_star);
+        self.trigger_block_kind_inner(ground_y, scale_factor, is_star, user_triggered);
     }
 
     pub fn trigger_block_kind(&mut self, ground_y: i32, scale_factor: f32, is_star: bool) {
+        self.trigger_block_kind_inner(ground_y, scale_factor, is_star, true);
+    }
+
+    fn trigger_block_kind_inner(
+        &mut self,
+        ground_y: i32,
+        scale_factor: f32,
+        is_star: bool,
+        user_triggered: bool,
+    ) {
         if self.dragging {
             return;
         }
@@ -246,6 +380,7 @@ impl MarioPet {
         self.block_active = true;
         self.block_used = false;
         self.block_is_star = is_star;
+        self.block_user_triggered = user_triggered;
         self.block_bump_ticks = 0;
         self.block_ttl = 55;
     }
@@ -262,13 +397,18 @@ impl MarioPet {
         self.action_duration = 28;
         self.coin_ticks = 24;
         self.heart_ticks = 22;
+        self.say(CommentEvent::ClickCoin, SpeechPriority::Interactive, 72);
     }
 
     pub fn trigger_star_power(&mut self, ground_y: i32, scale_factor: f32) {
-        self.trigger_block_kind(ground_y, scale_factor, true);
+        self.trigger_block_kind_inner(ground_y, scale_factor, true, true);
     }
 
     pub fn trigger_dance(&mut self, ground_y: i32) {
+        self.trigger_dance_inner(ground_y, true);
+    }
+
+    fn trigger_dance_inner(&mut self, ground_y: i32, user_triggered: bool) {
         if self.dragging {
             return;
         }
@@ -277,9 +417,19 @@ impl MarioPet {
         self.action = PetAction::Dance;
         self.ticks_in_action = 0;
         self.action_duration = 48;
+        let prio = if user_triggered {
+            SpeechPriority::Interactive
+        } else {
+            SpeechPriority::Normal
+        };
+        self.say(CommentEvent::Dance, prio, 80);
     }
 
     pub fn trigger_pipe_warp(&mut self, ground_y: i32) {
+        self.trigger_pipe_warp_inner(ground_y, true);
+    }
+
+    fn trigger_pipe_warp_inner(&mut self, ground_y: i32, user_triggered: bool) {
         if self.dragging {
             return;
         }
@@ -290,9 +440,20 @@ impl MarioPet {
         self.ticks_in_action = 0;
         self.action_duration = 32;
         self.pipe_ticks = 0;
+        self.pipe_user_triggered = user_triggered;
+        let prio = if user_triggered {
+            SpeechPriority::Interactive
+        } else {
+            SpeechPriority::Normal
+        };
+        self.say(CommentEvent::PipeEnter, prio, 45);
     }
 
     pub fn trigger_fire_toss(&mut self, ground_y: i32, scale_factor: f32) {
+        self.trigger_fire_toss_inner(ground_y, scale_factor, true);
+    }
+
+    fn trigger_fire_toss_inner(&mut self, ground_y: i32, scale_factor: f32, user_triggered: bool) {
         if self.dragging {
             return;
         }
@@ -309,6 +470,12 @@ impl MarioPet {
         };
         self.fire_y = -6.0 * scale_factor;
         self.fire_vy = -1.2 * scale_factor;
+        let prio = if user_triggered {
+            SpeechPriority::Interactive
+        } else {
+            SpeechPriority::Normal
+        };
+        self.say(CommentEvent::FireToss, prio, 76);
     }
 
     pub fn trigger_surprise(&mut self, ground_y: i32, scale_factor: f32) {
@@ -322,7 +489,7 @@ impl MarioPet {
     }
 
     pub fn force_nap(&mut self, ground_y: i32) {
-        self.dragging = false;
+        self.release_grab();
         self.y = ground_y as f32;
         self.vy = 0.0;
         self.vx = 0.0;
@@ -330,9 +497,11 @@ impl MarioPet {
         self.action = PetAction::Sleep;
         self.ticks_in_action = 0;
         self.action_duration = 120;
+        self.say(CommentEvent::Sleep, SpeechPriority::Interactive, 80);
     }
 
     pub fn wake_up(&mut self, behavior: Behavior) {
+        let was_sleeping = self.action == PetAction::Sleep;
         self.action = match behavior {
             Behavior::Chill => PetAction::Idle,
             _ => PetAction::Walk,
@@ -340,6 +509,9 @@ impl MarioPet {
         self.vx = if self.facing_right { 1.8 } else { -1.8 };
         self.ticks_in_action = 0;
         self.action_duration = 70;
+        if was_sleeping {
+            self.say(CommentEvent::WakeUp, SpeechPriority::Interactive, 76);
+        }
     }
 
     /// Advances simulation by 1 tick.
@@ -369,6 +541,16 @@ impl MarioPet {
         if self.star_ticks > 0 {
             self.star_ticks -= 1;
         }
+        if self.speech_ticks > 0 {
+            self.speech_ticks -= 1;
+            if self.speech_ticks == 0 {
+                self.speech_text = None;
+                self.speech_priority = SpeechPriority::Low;
+            }
+        }
+        if self.auto_chat_cooldown > 0 {
+            self.auto_chat_cooldown -= 1;
+        }
         if self.fire_ticks > 0 {
             self.fire_ticks -= 1;
             self.fire_x += self.fire_dir * 2.2 * scale_factor;
@@ -394,8 +576,29 @@ impl MarioPet {
         if self.dragging {
             self.action = PetAction::Hold;
             self.pipe_ticks = 0;
+            self.hold_ticks = self.hold_ticks.saturating_add(1);
+            if self.hold_ticks >= 8 && !self.grab_said {
+                self.grab_said = true;
+                self.say(CommentEvent::Grab, SpeechPriority::Urgent, 85);
+            } else if self.hold_ticks > 14
+                && !self.hold_high_commented
+                && self.y < (ground_y as f32) - 90.0 * scale_factor
+            {
+                self.hold_high_commented = true;
+                self.say(CommentEvent::GrabHigh, SpeechPriority::Urgent, 85);
+            } else if self.hold_ticks >= 70 && self.hold_ticks % 70 == 0 {
+                let ev = if self.hold_high_commented && (self.next_rand() % 2) == 0 {
+                    CommentEvent::GrabHigh
+                } else {
+                    CommentEvent::Grab
+                };
+                self.say(ev, SpeechPriority::Urgent, 85);
+            }
             return res;
         }
+        self.hold_ticks = 0;
+        self.hold_high_commented = false;
+        self.grab_said = false;
 
         let g_y = ground_y as f32;
 
@@ -406,12 +609,16 @@ impl MarioPet {
                 self.y += self.vy;
                 let next_feet = self.y + ground_offset_y as f32;
                 if self.y >= g_y {
+                    let hard_fall = self.vy > 2.5 * scale_factor;
                     self.y = g_y;
                     self.vy = 0.0;
                     self.perched_hwnd = 0;
                     self.action = PetAction::Wave;
                     self.ticks_in_action = 0;
                     self.action_duration = 16;
+                    if hard_fall {
+                        self.say(CommentEvent::LandGround, SpeechPriority::High, 68);
+                    }
                 } else {
                     res.fall_sweep = Some((prev_feet, next_feet));
                 }
@@ -436,12 +643,19 @@ impl MarioPet {
                     self.block_used = true;
                     self.block_bump_ticks = 8;
                     self.coin_ticks = 26;
+                    let prio = if self.block_user_triggered {
+                        SpeechPriority::Interactive
+                    } else {
+                        SpeechPriority::Normal
+                    };
                     if self.block_is_star {
                         self.star_ticks = 95;
                         self.bang_ticks = 22;
                         res.coins = 3;
+                        self.say(CommentEvent::StarPower, prio, 88);
                     } else {
                         res.coins = 1;
+                        self.say(CommentEvent::BlockCoin, prio, 76);
                     }
                 }
                 if self.y >= g_y {
@@ -503,6 +717,12 @@ impl MarioPet {
                     self.action_duration = 30;
                     self.pipe_ticks = 0;
                     self.bang_ticks = 18;
+                    let prio = if self.pipe_user_triggered {
+                        SpeechPriority::Interactive
+                    } else {
+                        SpeechPriority::Normal
+                    };
+                    self.say(CommentEvent::PipeExit, prio, 76);
                 }
             }
             PetAction::PipeExit => {
@@ -521,6 +741,9 @@ impl MarioPet {
                         self.action = PetAction::Walk;
                         self.ticks_in_action = 0;
                         self.action_duration = 40;
+                        if (self.next_rand() % 3) == 0 {
+                            self.say(CommentEvent::FollowCursor, SpeechPriority::Low, 66);
+                        }
                         return res;
                     }
                 }
@@ -550,17 +773,21 @@ impl MarioPet {
                 } else if roll < 52 {
                     self.action = PetAction::Idle;
                     self.action_duration = 24 + (self.next_rand() % 24) as u16;
+                    if (self.next_rand() % 2) == 0 {
+                        self.say(CommentEvent::SitChill, SpeechPriority::Low, 72);
+                    }
                 } else if roll < 66 {
-                    self.trigger_block_event(ground_y, scale_factor);
+                    self.trigger_block_event_inner(ground_y, scale_factor, false);
                 } else if roll < 77 {
-                    self.trigger_dance(ground_y);
+                    self.trigger_dance_inner(ground_y, false);
                 } else if roll < 86 {
-                    self.trigger_pipe_warp(ground_y);
+                    self.trigger_pipe_warp_inner(ground_y, false);
                 } else if roll < 93 {
-                    self.trigger_fire_toss(ground_y, scale_factor);
+                    self.trigger_fire_toss_inner(ground_y, scale_factor, false);
                 } else {
                     self.action = PetAction::Sleep;
                     self.action_duration = 65 + (self.next_rand() % 55) as u16;
+                    self.say(CommentEvent::Sleep, SpeechPriority::Normal, 80);
                 }
             }
             Behavior::Chill => {
@@ -568,17 +795,19 @@ impl MarioPet {
                     self.action = PetAction::Idle;
                     self.action_duration = 32 + (self.next_rand() % 30) as u16;
                 } else if roll < 50 {
-                    self.trigger_block_event(ground_y, scale_factor);
+                    self.trigger_block_event_inner(ground_y, scale_factor, false);
                 } else if roll < 64 {
-                    self.trigger_dance(ground_y);
+                    self.trigger_dance_inner(ground_y, false);
                 } else if roll < 75 {
-                    self.trigger_fire_toss(ground_y, scale_factor);
+                    self.trigger_fire_toss_inner(ground_y, scale_factor, false);
                 } else if roll < 86 {
                     self.action = PetAction::Sit;
                     self.action_duration = 42;
+                    self.say(CommentEvent::SitChill, SpeechPriority::Low, 72);
                 } else {
                     self.action = PetAction::Sleep;
                     self.action_duration = 70;
+                    self.say(CommentEvent::Sleep, SpeechPriority::Normal, 80);
                 }
             }
             Behavior::Follow => {
@@ -586,12 +815,12 @@ impl MarioPet {
                     self.action = PetAction::Idle;
                     self.action_duration = 22;
                 } else if roll < 65 {
-                    self.trigger_dance(ground_y);
+                    self.trigger_dance_inner(ground_y, false);
                 } else if roll < 82 {
                     self.action = PetAction::Wave;
                     self.action_duration = 20;
                 } else {
-                    self.trigger_block_event(ground_y, scale_factor);
+                    self.trigger_block_event_inner(ground_y, scale_factor, false);
                 }
             }
         }
@@ -604,7 +833,8 @@ impl MarioPet {
             || self.star_ticks > 0
             || self.fire_ticks > 0
             || self.heart_ticks > 0
-            || self.bang_ticks > 0;
+            || self.bang_ticks > 0
+            || self.speech_ticks > 0;
         match self.action {
             PetAction::Sleep | PetAction::Sit if !busy_fx => 320,
             PetAction::Idle if !busy_fx => 180,
@@ -760,6 +990,7 @@ mod tests {
         assert_eq!(s.size_idx(), 1);
         assert_eq!(s.pixel_scale(), 3);
         assert!(s.topmost());
+        assert!(s.comments_enabled());
         assert_eq!(s.coins(), 0);
 
         s.set_last_x(640);
@@ -767,6 +998,7 @@ mod tests {
         s.set_size_idx(2);
         s.set_behavior(Behavior::Follow);
         s.set_topmost(false);
+        s.set_comments_enabled(false);
         s.add_coin();
         s.add_coin();
 
@@ -776,6 +1008,7 @@ mod tests {
         assert_eq!(s.pixel_scale(), 4);
         assert_eq!(s.behavior(), Behavior::Follow);
         assert!(!s.topmost());
+        assert!(!s.comments_enabled());
         assert_eq!(s.coins(), 2);
     }
 
@@ -823,5 +1056,33 @@ mod tests {
         assert!(pet.fire_ticks > 0);
         pet.trigger_dance(900);
         assert_eq!(pet.action, PetAction::Dance);
+    }
+
+    #[test]
+    fn grab_and_speech_comments_work_and_mute_clears() {
+        let mut pet = MarioPet::new(200, 900);
+        assert!(pet.speech_text.is_some());
+
+        pet.dragging = true;
+        pet.on_grab_moved();
+        let grab_msg = pet.speech_text.expect("grab comment expected");
+        assert!(grab_msg.to_ascii_lowercase().contains("chor mujhe"));
+
+        // Dropping onto a window right after grab should not cut off "Chor mujhe!"
+        pet.release_grab();
+        pet.land_on(1234, 100, 200, 200 - 171);
+        assert_eq!(pet.speech_text, Some(grab_msg));
+
+        // Direct interactive comment (e.g. VS Code opened) overrides previous comment
+        pet.say(
+            CommentEvent::AppOpened(crate::comments::AppKind::VsCode),
+            SpeechPriority::Interactive,
+            80,
+        );
+        assert_ne!(pet.speech_text, Some(grab_msg));
+
+        pet.set_comments_enabled(false);
+        assert_eq!(pet.speech_text, None);
+        assert_eq!(pet.speech_ticks, 0);
     }
 }
