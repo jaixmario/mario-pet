@@ -1,4 +1,4 @@
-use crate::comments::{CommentEvent, SpeechPriority, pick_comment};
+use crate::comments::{CommentEvent, CommentLang, SpeechPriority, pick_comment};
 use crate::win32::*;
 use core::ptr;
 
@@ -23,8 +23,9 @@ pub enum Behavior {
 /// - `19..21` : `size_idx: u8` (`0`=2x, `1`=3x, `2`=4x)
 /// - `21..23` : `behavior: u8` (`0`=Patrol, `1`=Chill, `2`=Follow)
 /// - `23`     : `topmost: bool`
-/// - `24`     : `comments_muted: bool` (0 = Hindi comments enabled by default)
-/// - `25..57` : `coins: u32`
+/// - `24`     : `comments_muted: bool` (0 = comments enabled by default)
+/// - `25..55` : `coins: u32` (30 bits, up to ~1B coins)
+/// - `55..57` : `comment_lang: u8` (`0`=Hindi, `1`=English)
 /// - `57..64` : `magic: 0x5A`
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct Settings(pub u64);
@@ -111,12 +112,23 @@ impl Settings {
     }
 
     pub const fn coins(self) -> u32 {
-        ((self.0 >> 25) & 0xFFFF_FFFF) as u32
+        ((self.0 >> 25) & 0x3FFF_FFFF) as u32
     }
 
     pub fn add_coin(&mut self) {
-        let next = self.coins().saturating_add(1) as u64;
-        self.0 = (self.0 & !(0xFFFF_FFFF << 25)) | (next << 25);
+        let next = (self.coins().saturating_add(1)).min(0x3FFF_FFFF) as u64;
+        self.0 = (self.0 & !(0x3FFF_FFFF << 25)) | (next << 25);
+    }
+
+    pub const fn comment_lang(self) -> CommentLang {
+        match (self.0 >> 55) & 0x3 {
+            1 => CommentLang::English,
+            _ => CommentLang::Hindi,
+        }
+    }
+
+    pub fn set_comment_lang(&mut self, lang: CommentLang) {
+        self.0 = (self.0 & !(0x3 << 55)) | (((lang as u8) as u64) << 55);
     }
 }
 
@@ -183,8 +195,9 @@ pub struct MarioPet {
     pub heart_ticks: u8,
     pub bang_ticks: u8,
 
-    // Speech bubble state (Hindi/Hinglish witty comments)
+    // Speech bubble state (Hindi/Hinglish & English witty comments)
     pub comments_enabled: bool,
+    pub comment_lang: CommentLang,
     pub speech_text: Option<&'static str>,
     pub speech_ticks: u16,
     pub speech_priority: SpeechPriority,
@@ -196,7 +209,17 @@ pub struct MarioPet {
 }
 
 impl MarioPet {
+    #[cfg(test)]
     pub fn new(init_x: i32, ground_y: i32) -> Self {
+        Self::new_with_options(init_x, ground_y, true, CommentLang::Hindi)
+    }
+
+    pub fn new_with_options(
+        init_x: i32,
+        ground_y: i32,
+        comments_enabled: bool,
+        comment_lang: CommentLang,
+    ) -> Self {
         let mut pet = Self {
             x: init_x as f32,
             y: ground_y as f32,
@@ -229,7 +252,8 @@ impl MarioPet {
             fire_dir: 1.0,
             heart_ticks: 0,
             bang_ticks: 0,
-            comments_enabled: true,
+            comments_enabled,
+            comment_lang,
             speech_text: None,
             speech_ticks: 0,
             speech_priority: SpeechPriority::Low,
@@ -263,7 +287,7 @@ impl MarioPet {
             return;
         }
         let rng = self.next_rand();
-        let text = pick_comment(event, rng, self.speech_text);
+        let text = pick_comment(event, self.comment_lang, rng, self.speech_text);
         self.speech_text = Some(text);
         self.speech_ticks = duration_ticks;
         self.speech_priority = priority;
@@ -281,6 +305,10 @@ impl MarioPet {
             self.speech_priority = SpeechPriority::Low;
             self.speech_id = self.speech_id.wrapping_add(1);
         }
+    }
+
+    pub fn set_comment_lang(&mut self, lang: CommentLang) {
+        self.comment_lang = lang;
     }
 
     pub fn on_grab_moved(&mut self) {
@@ -991,6 +1019,7 @@ mod tests {
         assert_eq!(s.pixel_scale(), 3);
         assert!(s.topmost());
         assert!(s.comments_enabled());
+        assert_eq!(s.comment_lang(), CommentLang::Hindi);
         assert_eq!(s.coins(), 0);
 
         s.set_last_x(640);
@@ -999,6 +1028,7 @@ mod tests {
         s.set_behavior(Behavior::Follow);
         s.set_topmost(false);
         s.set_comments_enabled(false);
+        s.set_comment_lang(CommentLang::English);
         s.add_coin();
         s.add_coin();
 
@@ -1009,6 +1039,7 @@ mod tests {
         assert_eq!(s.behavior(), Behavior::Follow);
         assert!(!s.topmost());
         assert!(!s.comments_enabled());
+        assert_eq!(s.comment_lang(), CommentLang::English);
         assert_eq!(s.coins(), 2);
     }
 
@@ -1080,6 +1111,12 @@ mod tests {
             80,
         );
         assert_ne!(pet.speech_text, Some(grab_msg));
+
+        // Switching to English emits English comments
+        pet.set_comment_lang(CommentLang::English);
+        pet.say(CommentEvent::Startup, SpeechPriority::Interactive, 80);
+        let en_msg = pet.speech_text.expect("English startup comment expected");
+        assert!(!en_msg.to_ascii_lowercase().contains("namaste"));
 
         pet.set_comments_enabled(false);
         assert_eq!(pet.speech_text, None);

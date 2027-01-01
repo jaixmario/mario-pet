@@ -8,6 +8,8 @@ const RUN_VALUE: &str = "MarioPetWidget";
 const UNINSTALL_SUBKEY: &str =
     "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MarioPetWidget";
 const SETTINGS_SUBKEY: &str = "Software\\MarioPetWidget";
+const SETTINGS_VALUE: &str = "Config";
+const CONFIG_MAGIC: u64 = 0x5A;
 const LNK_NAME: &str = "Mario Desktop Pet.lnk";
 
 #[cfg(has_embedded_payload)]
@@ -41,6 +43,8 @@ pub struct InstallOptions {
     pub start_menu: bool,
     pub desktop_shortcut: bool,
     pub launch_after: bool,
+    pub comments_enabled: bool,
+    pub comment_english: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -501,11 +505,89 @@ pub fn run_install(opts: &InstallOptions) -> Result<(), String> {
         }
     }
 
+    save_comment_settings(opts.comments_enabled, opts.comment_english);
+
     if opts.launch_after {
         launch_exe(&dest_widget);
     }
 
     Ok(())
+}
+
+const DEFAULT_SETTINGS_BASE: u64 =
+    ((i16::MIN as u16) as u64) | (1u64 << 19) | (1u64 << 23) | (CONFIG_MAGIC << 57);
+
+pub const fn apply_comment_settings(
+    existing: Option<u64>,
+    comments_enabled: bool,
+    comment_english: bool,
+) -> u64 {
+    let base = match existing {
+        Some(raw) if ((raw >> 57) & 0x7F) == CONFIG_MAGIC => raw,
+        _ => DEFAULT_SETTINGS_BASE,
+    };
+    let muted = (!comments_enabled) as u64;
+    let lang = comment_english as u64;
+    (base & !(1u64 << 24) & !(0x3u64 << 55)) | (muted << 24) | (lang << 55)
+}
+
+fn read_existing_config_qword() -> Option<u64> {
+    let sub_w = to_wide_vec(SETTINGS_SUBKEY);
+    let val_w = to_wide_vec(SETTINGS_VALUE);
+    let mut hkey: HKEY = 0;
+    unsafe {
+        if RegOpenKeyExW(HKEY_CURRENT_USER, sub_w.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+            return None;
+        }
+        let mut raw: u64 = 0;
+        let mut ty: DWORD = 0;
+        let mut size: DWORD = 8;
+        let status = RegQueryValueExW(
+            hkey,
+            val_w.as_ptr(),
+            ptr::null_mut(),
+            &mut ty,
+            &mut raw as *mut u64 as *mut BYTE,
+            &mut size,
+        );
+        RegCloseKey(hkey);
+        if status == 0 && ty == REG_QWORD && size == 8 && ((raw >> 57) & 0x7F) == CONFIG_MAGIC {
+            Some(raw)
+        } else {
+            None
+        }
+    }
+}
+
+pub fn save_comment_settings(comments_enabled: bool, comment_english: bool) {
+    let next = apply_comment_settings(read_existing_config_qword(), comments_enabled, comment_english);
+    let sub_w = to_wide_vec(SETTINGS_SUBKEY);
+    let val_w = to_wide_vec(SETTINGS_VALUE);
+    let mut hkey: HKEY = 0;
+    unsafe {
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            sub_w.as_ptr(),
+            0,
+            ptr::null_mut(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            ptr::null(),
+            &mut hkey,
+            ptr::null_mut(),
+        ) == 0
+        {
+            RegSetValueExW(
+                hkey,
+                val_w.as_ptr(),
+                0,
+                REG_QWORD,
+                &next as *const u64 as *const BYTE,
+                8,
+            );
+            RegCloseKey(hkey);
+        }
+    }
 }
 
 pub fn run_uninstall(install_dir: &Path, opts: &UninstallOptions) -> Result<(), String> {
@@ -606,7 +688,25 @@ mod tests {
             start_menu: false,
             desktop_shortcut: false,
             launch_after: false,
+            comments_enabled: true,
+            comment_english: false,
         };
         assert!(run_install(&opts).is_err());
+    }
+
+    #[test]
+    fn comment_settings_preserve_existing_coins_and_prefs() {
+        let fresh = apply_comment_settings(None, false, true);
+        assert_eq!((fresh >> 57) & 0x7F, CONFIG_MAGIC);
+        assert_eq!((fresh >> 24) & 1, 1); // muted
+        assert_eq!((fresh >> 55) & 0x3, 1); // English
+
+        // Simulate existing settings with 42 coins and costume=3
+        let existing = DEFAULT_SETTINGS_BASE | (3u64 << 16) | (42u64 << 25);
+        let updated = apply_comment_settings(Some(existing), true, true);
+        assert_eq!((updated >> 16) & 0x7, 3);
+        assert_eq!((updated >> 25) & 0x3FFF_FFFF, 42);
+        assert_eq!((updated >> 24) & 1, 0); // enabled
+        assert_eq!((updated >> 55) & 0x3, 1); // English
     }
 }

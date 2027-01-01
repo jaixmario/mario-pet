@@ -44,6 +44,7 @@ pub const WS_EX_CLIENTEDGE: DWORD = 0x0000_0200;
 pub const ES_AUTOHSCROLL: DWORD = 0x0080;
 pub const BS_DEFPUSHBUTTON: DWORD = 0x0001;
 pub const BS_AUTOCHECKBOX: DWORD = 0x0003;
+pub const BS_AUTORADIOBUTTON: DWORD = 0x0009;
 pub const BM_GETCHECK: UINT = 0x00F0;
 pub const BM_SETCHECK: UINT = 0x00F1;
 pub const BST_CHECKED: usize = 1;
@@ -81,6 +82,7 @@ pub const KEY_READ: DWORD = 0x0002_0019;
 pub const KEY_WRITE: DWORD = 0x0002_0006;
 pub const REG_SZ: DWORD = 1;
 pub const REG_DWORD: DWORD = 4;
+pub const REG_QWORD: DWORD = 11;
 pub const REG_OPTION_NON_VOLATILE: DWORD = 0;
 
 pub const BIF_RETURNONLYFSDIRS: UINT = 0x0000_0001;
@@ -355,6 +357,7 @@ unsafe extern "system" {
     pub fn LoadCursorW(hInstance: HINSTANCE, lpCursorName: *const u16) -> HCURSOR;
     pub fn SetForegroundWindow(hWnd: HWND) -> BOOL;
     pub fn SetFocus(hWnd: HWND) -> HWND;
+    pub fn EnableWindow(hWnd: HWND, bEnable: BOOL) -> BOOL;
     pub fn GetWindowLongPtrW(hWnd: HWND, nIndex: i32) -> isize;
     pub fn SetWindowLongPtrW(hWnd: HWND, nIndex: i32, dwNewLong: isize) -> isize;
     pub fn GetWindowTextW(hWnd: HWND, lpString: *mut u16, nMaxCount: i32) -> i32;

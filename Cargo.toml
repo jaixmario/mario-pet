@@ -2,8 +2,13 @@
 name = "mario-widget"
 version = "0.1.0"
 edition = "2024"
-description = "Pure-native Win32 Mario desktop companion in Rust with bit-packed sprites and minimal memory footprint"
+description = "Lightweight pure-native Win32 Mario desktop pet for Windows 10/11 in Rust — funny Hindi (Hinglish) & English speech comments, taskbar patrolling, window-edge perching, warp pipes, zero dependencies (~1 MB RAM)"
 license = "MIT"
+repository = "https://github.com/jaixmario/mario-pet"
+homepage = "https://github.com/jaixmario/mario-pet/releases/latest"
+readme = "README.md"
+keywords = ["desktop-pet", "windows", "win32", "shimeji", "mario"]
+categories = ["os::windows-apis", "games", "gui"]
 
 [dependencies]
 

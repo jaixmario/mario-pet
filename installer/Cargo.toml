@@ -2,8 +2,12 @@
 name = "mario-setup"
 version = "0.1.0"
 edition = "2024"
-description = "Pure-native Windows installer and uninstaller for Mario Desktop Pet"
+description = "Pure-native Windows installer and uninstaller for Mario Desktop Pet (Hindi/English speech comments, shortcuts, startup)"
 license = "MIT"
+repository = "https://github.com/jaixmario/mario-pet"
+homepage = "https://github.com/jaixmario/mario-pet/releases/latest"
+keywords = ["installer", "desktop-pet", "windows", "win32", "mario"]
+categories = ["os::windows-apis"]
 
 [dependencies]
 

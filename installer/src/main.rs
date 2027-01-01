@@ -21,6 +21,9 @@ const ID_CHK_STARTMENU: usize = 104;
 const ID_CHK_DESKTOP: usize = 105;
 const ID_CHK_LAUNCH: usize = 106;
 const ID_CHK_REMOVE_CFG: usize = 107;
+const ID_CHK_COMMENTS: usize = 108;
+const ID_RAD_HINDI: usize = 109;
+const ID_RAD_ENGLISH: usize = 110;
 
 struct SetupUiState {
     is_uninstall: bool,
@@ -30,6 +33,9 @@ struct SetupUiState {
     hwnd_startmenu: HWND,
     hwnd_desktop: HWND,
     hwnd_launch: HWND,
+    hwnd_comments: HWND,
+    hwnd_rad_hindi: HWND,
+    hwnd_rad_english: HWND,
     hwnd_remove_cfg: HWND,
 }
 
@@ -193,6 +199,17 @@ unsafe extern "system" fn setup_wnd_proc(
                         unsafe { SetWindowTextW(state.hwnd_edit, w.as_ptr()) };
                     }
                 }
+                ID_CHK_COMMENTS => {
+                    let en = if is_checked(state.hwnd_comments) {
+                        TRUE
+                    } else {
+                        FALSE
+                    };
+                    unsafe {
+                        EnableWindow(state.hwnd_rad_hindi, en);
+                        EnableWindow(state.hwnd_rad_english, en);
+                    }
+                }
                 ID_OK => {
                     if state.is_uninstall {
                         let opts = UninstallOptions {
@@ -218,6 +235,8 @@ unsafe extern "system" fn setup_wnd_proc(
                             start_menu: is_checked(state.hwnd_startmenu),
                             desktop_shortcut: is_checked(state.hwnd_desktop),
                             launch_after: is_checked(state.hwnd_launch),
+                            comments_enabled: is_checked(state.hwnd_comments),
+                            comment_english: is_checked(state.hwnd_rad_english),
                         };
                         let launched = opts.launch_after;
                         match run_install(&opts) {
@@ -325,6 +344,8 @@ fn handle_cli() -> Option<(bool, bool, InstallOptions, UninstallOptions)> {
     let mut start_menu = true;
     let mut desktop_shortcut = false;
     let mut launch_after = true;
+    let mut comments_enabled = true;
+    let mut comment_english = false;
     let mut remove_settings = true;
     let mut explicit_install = false;
 
@@ -338,6 +359,13 @@ fn handle_cli() -> Option<(bool, bool, InstallOptions, UninstallOptions)> {
             "--desktop-shortcut" => desktop_shortcut = true,
             "--no-start-menu" => start_menu = false,
             "--no-launch" => launch_after = false,
+            "--no-comments" => comments_enabled = false,
+            "--comments" => comments_enabled = true,
+            "--lang" if i + 1 < args.len() => {
+                i += 1;
+                let v = args[i].to_ascii_lowercase();
+                comment_english = v == "en" || v == "english";
+            }
             "--keep-settings" => remove_settings = false,
             "--dir" if i + 1 < args.len() => {
                 i += 1;
@@ -358,6 +386,8 @@ fn handle_cli() -> Option<(bool, bool, InstallOptions, UninstallOptions)> {
                 start_menu,
                 desktop_shortcut,
                 launch_after,
+                comments_enabled,
+                comment_english,
             },
             UninstallOptions { remove_settings },
         ));
@@ -372,6 +402,8 @@ fn handle_cli() -> Option<(bool, bool, InstallOptions, UninstallOptions)> {
             start_menu,
             desktop_shortcut,
             launch_after,
+            comments_enabled,
+            comment_english,
         },
         UninstallOptions { remove_settings },
     ))
@@ -418,7 +450,7 @@ fn main() {
     let mut work = RECT::default();
     unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut RECT as *mut c_void, 0) };
     let win_w = s(456);
-    let win_h = if is_uninstall { s(200) } else { s(304) };
+    let win_h = if is_uninstall { s(200) } else { s(362) };
     let win_x = work.left + (work.right - work.left - win_w) / 2;
     let win_y = work.top + (work.bottom - work.top - win_h) / 2;
 
@@ -430,6 +462,9 @@ fn main() {
         hwnd_startmenu: 0,
         hwnd_desktop: 0,
         hwnd_launch: 0,
+        hwnd_comments: 0,
+        hwnd_rad_hindi: 0,
+        hwnd_rad_english: 0,
         hwnd_remove_cfg: 0,
     });
 
@@ -695,21 +730,114 @@ fn main() {
             hinst,
             font_body,
         );
+        state.hwnd_comments = make_ctrl(
+            "BUTTON",
+            "Show funny speech comments",
+            BS_AUTOCHECKBOX | WS_TABSTOP,
+            0,
+            sd(18),
+            sd(214),
+            sd(340),
+            sd(22),
+            hwnd,
+            ID_CHK_COMMENTS,
+            hinst,
+            font_body,
+        );
+        make_ctrl(
+            "STATIC",
+            "Comment language:",
+            0,
+            0,
+            sd(36),
+            sd(244),
+            sd(122),
+            sd(20),
+            hwnd,
+            0,
+            hinst,
+            font_body,
+        );
+        state.hwnd_rad_hindi = make_ctrl(
+            "BUTTON",
+            "Hindi (Default)",
+            BS_AUTORADIOBUTTON | WS_TABSTOP | WS_GROUP,
+            0,
+            sd(162),
+            sd(242),
+            sd(132),
+            sd(22),
+            hwnd,
+            ID_RAD_HINDI,
+            hinst,
+            font_body,
+        );
+        state.hwnd_rad_english = make_ctrl(
+            "BUTTON",
+            "English",
+            BS_AUTORADIOBUTTON | WS_TABSTOP,
+            0,
+            sd(302),
+            sd(242),
+            sd(100),
+            sd(22),
+            hwnd,
+            ID_RAD_ENGLISH,
+            hinst,
+            font_body,
+        );
 
         unsafe {
             SendMessageW(state.hwnd_startup, BM_SETCHECK, BST_CHECKED, 0);
             SendMessageW(state.hwnd_startmenu, BM_SETCHECK, BST_CHECKED, 0);
             SendMessageW(state.hwnd_desktop, BM_SETCHECK, BST_UNCHECKED, 0);
             SendMessageW(state.hwnd_launch, BM_SETCHECK, BST_CHECKED, 0);
+            SendMessageW(
+                state.hwnd_comments,
+                BM_SETCHECK,
+                if inst_opts.comments_enabled {
+                    BST_CHECKED
+                } else {
+                    BST_UNCHECKED
+                },
+                0,
+            );
+            SendMessageW(
+                state.hwnd_rad_hindi,
+                BM_SETCHECK,
+                if inst_opts.comment_english {
+                    BST_UNCHECKED
+                } else {
+                    BST_CHECKED
+                },
+                0,
+            );
+            SendMessageW(
+                state.hwnd_rad_english,
+                BM_SETCHECK,
+                if inst_opts.comment_english {
+                    BST_CHECKED
+                } else {
+                    BST_UNCHECKED
+                },
+                0,
+            );
+            let en = if inst_opts.comments_enabled {
+                TRUE
+            } else {
+                FALSE
+            };
+            EnableWindow(state.hwnd_rad_hindi, en);
+            EnableWindow(state.hwnd_rad_english, en);
         }
 
         make_ctrl(
             "BUTTON",
             "Install",
-            BS_DEFPUSHBUTTON | WS_TABSTOP,
+            BS_DEFPUSHBUTTON | WS_TABSTOP | WS_GROUP,
             0,
             sd(250),
-            sd(224),
+            sd(282),
             sd(88),
             sd(28),
             hwnd,
@@ -723,7 +851,7 @@ fn main() {
             WS_TABSTOP,
             0,
             sd(346),
-            sd(224),
+            sd(282),
             sd(88),
             sd(28),
             hwnd,

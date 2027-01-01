@@ -11,6 +11,15 @@ pub enum SpeechPriority {
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[repr(u8)]
+pub enum CommentLang {
+    Hindi = 0,
+    English = 1,
+}
+
+pub const COMMENT_LANG_NAMES: [&str; 2] = ["Hindi (Hinglish)", "English"];
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[repr(u8)]
 pub enum AppKind {
     VsCode = 0,
     CodeEditor = 1,
@@ -307,13 +316,337 @@ const GAMING_LINES: &[&str] = &[
     "Kaam khatam ho gaya kya? Chalo GG!",
 ];
 
-pub fn pick_comment(event: CommentEvent, rng: u32, last_text: Option<&str>) -> &'static str {
+const STARTUP_LINES_EN: &[&str] = &[
+    "Hey boss! Ready to get some work done?",
+    "Mario reporting for duty! Got any coffee?",
+    "Let's make today awesome, shall we?",
+    "It's-a me, Mario! Let's roll!",
+];
+
+const GRAB_LINES_EN: &[&str] = &[
+    "Let me go! What are you doing?!",
+    "Hey! Put me down, pal!",
+    "Whoa! Watch the mustache, let go of me!",
+    "Help! Is this a kidnapping?!",
+    "Stop! You're making me dizzy!",
+    "Mommy!! I'm flying without a cape!",
+    "Hands off! That seriously tickles!",
+];
+
+const GRAB_HIGH_LINES_EN: &[&str] = &[
+    "So high up?! Trying to show me the ISS?",
+    "Put me down! I'm afraid of heights!",
+    "Am I a balloon to you?! Let me down!",
+    "It's freezing up here, take me back down!",
+];
+
+const FALL_LINES_EN: &[&str] = &[
+    "Whoa! Falling down fast!",
+    "Help! I forgot my parachute!",
+    "Brace for impact! Incoming Mario!",
+];
+
+const WINDOW_LOST_LINES_EN: &[&str] = &[
+    "Hey, you closed my window?! Betrayal!",
+    "Wait, where did my perch go?!",
+    "Vanished! A heads-up would've been nice!",
+];
+
+const LAND_GROUND_LINES_EN: &[&str] = &[
+    "Oof! Nailed the landing though!",
+    "Safe landing! Give me a high five!",
+    "Back on the taskbar! Home sweet home!",
+];
+
+const LAND_WINDOW_LINES_EN: &[&str] = &[
+    "Sweet window, boss! I'll camp right here!",
+    "New balcony unlocked! Great view!",
+    "Perfect spot to keep an eye on you!",
+];
+
+const CLICK_COIN_LINES_EN: &[&str] = &[
+    "Nice! Another shiny coin!",
+    "Ooh! Cha-ching, baby!",
+    "Hehe, great click, buddy!",
+    "Keep clicking, I'm getting rich!",
+    "Free money! Don't mind if I do!",
+];
+
+const BLOCK_COIN_LINES_EN: &[&str] = &[
+    "Bonk! Popped a coin right out!",
+    "Ow, my head! Totally worth the coin!",
+    "Jackpot! Free loot!",
+    "Ding ding! Pockets getting heavy!",
+    "Another coin! Coffee fund is growing!",
+];
+
+const STAR_POWER_LINES_EN: &[&str] = &[
+    "Superstar mode ON! Outta my way!",
+    "Nobody can stop me now!",
+    "Full power, boss! Look at me shine!",
+    "I'm basically a walking disco ball!",
+    "Unstoppable Mario coming through!",
+];
+
+const PIPE_ENTER_LINES_EN: &[&str] = &[
+    "Into the warp pipe! Catch ya later!",
+    "Secret shortcut unlocked! Peace out!",
+    "Disappearing act in progress!",
+];
+
+const PIPE_EXIT_LINES_EN: &[&str] = &[
+    "Ta-da! Arrived at a brand new spot!",
+    "Teleportation complete, boss!",
+    "Miss me? I'm back!",
+];
+
+const DANCE_LINES_EN: &[&str] = &[
+    "Let's dance! Crank up the beats!",
+    "Party mode activated!",
+    "Check out these sweet dance moves!",
+    "Weekend vibes right on your desktop!",
+    "Boogie time! Work can wait a sec!",
+];
+
+const FIRE_TOSS_LINES_EN: &[&str] = &[
+    "Fire in the hole! Fireball!",
+    "Kaboom! Better watch out!",
+    "Too hot to handle?!",
+    "Catch this spicy meatball!",
+];
+
+const SLEEP_LINES_EN: &[&str] = &[
+    "Just 5 more minutes, please...",
+    "Getting sleepy, boss... Zzz",
+    "Dreaming about extra-cheese pizza...",
+    "Do not disturb, power nap in progress!",
+    "Nighty-night, wake me when it's break time!",
+];
+
+const WAKE_LINES_EN: &[&str] = &[
+    "I'm awake! Where's my espresso?",
+    "Rise and shine! What's the plan?",
+    "Eyes open! Back in action!",
+    "Recharged and ready to go!",
+];
+
+const SIT_CHILL_LINES_EN: &[&str] = &[
+    "Tired from walking, taking a breather!",
+    "Is it snack break time yet?",
+    "Just chilling right here, no worries!",
+    "You're doing great, keep it up!",
+];
+
+const FOLLOW_LINES_EN: &[&str] = &[
+    "Hold up! Stop moving so fast!",
+    "Right behind your cursor!",
+    "Slow that mouse down, I'm gonna tire out!",
+];
+
+const RESET_COINS_LINES_EN: &[&str] = &[
+    "Hey! You took all my coins?! Tax day already?!",
+];
+
+const VSCODE_LINES_EN: &[&str] = &[
+    "Opened VS Code? Definitely finding a bug today!",
+    "Writing real code or copy-pasting again?",
+    "Don't forget that missing semicolon!",
+    "Fix one bug, spawn ten more!",
+    "Please don't push straight to production!",
+];
+
+const EDITOR_LINES_EN: &[&str] = &[
+    "Heavy coding session kicking off!",
+    "Hunting bugs or creating fresh ones?",
+    "Don't forget to hit Ctrl+S!",
+];
+
+const EXPLORER_LINES_EN: &[&str] = &[
+    "File Explorer! Searching for a secret folder?",
+    "Making 'New Folder (47)' again?",
+    "Clean out that Downloads folder sometime!",
+    "Lost a file? Maybe ask me next time!",
+];
+
+const TERMINAL_LINES_EN: &[&str] = &[
+    "Feeling like a hacker in that dark terminal?",
+    "Terminal's open! Careful with those commands!",
+    "Green text on black: full Mr. Robot vibes!",
+    "One wrong command and poof goes the system!",
+];
+
+const YOUTUBE_LINES_EN: &[&str] = &[
+    "YouTube is open! Productivity just left the chat!",
+    "Sure, 'just one video'... see you in 2 hours!",
+    "Is this a coding tutorial or funny memes?",
+];
+
+const GITHUB_LINES_EN: &[&str] = &[
+    "Checking GitHub? Keep those green squares coming!",
+    "Uh oh, did you hit a merge conflict?",
+    "Please don't write 'fix' as the commit message!",
+];
+
+const STACKOVERFLOW_LINES_EN: &[&str] = &[
+    "Stack Overflow! Now the real coding begins!",
+    "Copying that 2014 accepted answer, aren't you?",
+];
+
+const AI_CHAT_LINES_EN: &[&str] = &[
+    "Letting AI do the heavy lifting? Smart move!",
+    "Write a clear prompt, it'll figure it out!",
+];
+
+const SOCIAL_LINES_EN: &[&str] = &[
+    "Break time scrolling officially started!",
+    "Work later, endless scrolling now!",
+];
+
+const BROWSER_LINES_EN: &[&str] = &[
+    "Browser open! Don't open 50 tabs, save the RAM!",
+    "Chrome is eating your RAM while I'm watching!",
+    "Exploring the depths of the internet again?",
+    "Wait... that's not Incognito mode, is it?!",
+];
+
+const TASKMGR_LINES_EN: &[&str] = &[
+    "Task Manager?! Please don't End Task me!",
+    "I'm only using 1 MB of RAM, kill Chrome instead!",
+    "Sweating bullets here... my life is in your hands!",
+];
+
+const NOTEPAD_LINES_EN: &[&str] = &[
+    "Notepad! Jotting down top-secret plans?",
+    "Making another to-do list we'll never finish!",
+];
+
+const CHAT_LINES_EN: &[&str] = &[
+    "Chatting away! Who's gonna do the work?",
+    "In a meeting? Don't forget to mute your mic!",
+    "Why are you smiling at your screen like that?",
+];
+
+const MEDIA_LINES_EN: &[&str] = &[
+    "Tunes are playing! Time for a quick dance!",
+    "Turn it up, boss! Great vibes!",
+];
+
+const CALC_LINES_EN: &[&str] = &[
+    "Checking 2 + 2 on the Calculator again?!",
+    "Counting payday or monthly bills?",
+];
+
+const PAINT_LINES_EN: &[&str] = &[
+    "Channeling your inner Picasso? Draw me next!",
+    "Design time! Pick some awesome colors!",
+];
+
+const OFFICE_LINES_EN: &[&str] = &[
+    "Office work! Spreadsheets are making me sleepy!",
+    "Building slides? Keep the font nice and big!",
+];
+
+const SETTINGS_LINES_EN: &[&str] = &[
+    "Tweaking Settings? Don't break anything!",
+    "Tuning up the PC today?",
+];
+
+const GAMING_LINES_EN: &[&str] = &[
+    "Gaming time?! Count me in, Player 2!",
+    "Work's done? Let's go, GG!",
+];
+
+pub fn pick_comment(
+    event: CommentEvent,
+    lang: CommentLang,
+    rng: u32,
+    last_text: Option<&str>,
+) -> &'static str {
+    let use_english = matches!(lang, CommentLang::English);
+
+    if use_english {
+        let lines: &[&str] = match event {
+            CommentEvent::Startup => STARTUP_LINES_EN,
+            CommentEvent::Grab => {
+                if !last_text.is_some_and(|t| GRAB_LINES_EN.contains(&t) || GRAB_LINES.contains(&t))
+                {
+                    return GRAB_LINES_EN[(rng as usize) % 2];
+                }
+                GRAB_LINES_EN
+            }
+            CommentEvent::GrabHigh => GRAB_HIGH_LINES_EN,
+            CommentEvent::Fall => FALL_LINES_EN,
+            CommentEvent::WindowLost => WINDOW_LOST_LINES_EN,
+            CommentEvent::LandGround => LAND_GROUND_LINES_EN,
+            CommentEvent::LandWindow => LAND_WINDOW_LINES_EN,
+            CommentEvent::ClickCoin => CLICK_COIN_LINES_EN,
+            CommentEvent::BlockCoin => BLOCK_COIN_LINES_EN,
+            CommentEvent::StarPower => STAR_POWER_LINES_EN,
+            CommentEvent::PipeEnter => PIPE_ENTER_LINES_EN,
+            CommentEvent::PipeExit => PIPE_EXIT_LINES_EN,
+            CommentEvent::Dance => DANCE_LINES_EN,
+            CommentEvent::FireToss => FIRE_TOSS_LINES_EN,
+            CommentEvent::Sleep => SLEEP_LINES_EN,
+            CommentEvent::WakeUp => WAKE_LINES_EN,
+            CommentEvent::SitChill => SIT_CHILL_LINES_EN,
+            CommentEvent::FollowCursor => FOLLOW_LINES_EN,
+            CommentEvent::ResetCoins => RESET_COINS_LINES_EN,
+            CommentEvent::CostumeChange(idx) => {
+                return match idx {
+                    1 => "Dark mode ON! Looking like a cool villain?",
+                    2 => "Went green like Luigi! Fresh look!",
+                    3 => "White suit! Am I going to a wedding?",
+                    4 => "Pure gold! Feeling like a VIP!",
+                    _ => "Back in the OG red cap!",
+                };
+            }
+            CommentEvent::SizeChange(idx) => {
+                return match idx {
+                    0 => "Tiny Mario mode! Pocket-sized!",
+                    2 => "Mega Mario! Giant mode activated!",
+                    _ => "Perfect size, looking sharp!",
+                };
+            }
+            CommentEvent::AppOpened(app) => match app {
+                AppKind::VsCode => VSCODE_LINES_EN,
+                AppKind::CodeEditor => EDITOR_LINES_EN,
+                AppKind::FileExplorer => EXPLORER_LINES_EN,
+                AppKind::Terminal => TERMINAL_LINES_EN,
+                AppKind::YouTube => YOUTUBE_LINES_EN,
+                AppKind::GitHub => GITHUB_LINES_EN,
+                AppKind::StackOverflow => STACKOVERFLOW_LINES_EN,
+                AppKind::AiChat => AI_CHAT_LINES_EN,
+                AppKind::SocialMedia => SOCIAL_LINES_EN,
+                AppKind::Browser => BROWSER_LINES_EN,
+                AppKind::TaskManager => TASKMGR_LINES_EN,
+                AppKind::Notepad => NOTEPAD_LINES_EN,
+                AppKind::Chat => CHAT_LINES_EN,
+                AppKind::Media => MEDIA_LINES_EN,
+                AppKind::Calculator => CALC_LINES_EN,
+                AppKind::Paint => PAINT_LINES_EN,
+                AppKind::Office => OFFICE_LINES_EN,
+                AppKind::Settings => SETTINGS_LINES_EN,
+                AppKind::Gaming => GAMING_LINES_EN,
+            },
+        };
+
+        if lines.len() == 1 {
+            return lines[0];
+        }
+        let idx = (rng as usize) % lines.len();
+        return if Some(lines[idx]) == last_text {
+            lines[(idx + 1) % lines.len()]
+        } else {
+            lines[idx]
+        };
+    }
+
     let lines: &[&str] = match event {
         CommentEvent::Startup => STARTUP_LINES,
         CommentEvent::Grab => {
             // Ensure the signature "Chor mujhe!" line shows immediately on the first grab
             // when the user wasn't already reading another grab line.
-            if !last_text.is_some_and(|t| GRAB_LINES.contains(&t)) {
+            if !last_text.is_some_and(|t| GRAB_LINES.contains(&t) || GRAB_LINES_EN.contains(&t)) {
                 return GRAB_LINES[(rng as usize) % 2];
             }
             GRAB_LINES
@@ -784,11 +1117,22 @@ mod tests {
 
     #[test]
     fn grab_comment_starts_with_chor_mujhe_and_avoids_immediate_repeat() {
-        let first = pick_comment(CommentEvent::Grab, 0, None);
+        let first = pick_comment(CommentEvent::Grab, CommentLang::Hindi, 0, None);
         assert!(first.to_ascii_lowercase().contains("chor mujhe"));
 
-        let second = pick_comment(CommentEvent::Grab, 0, Some(first));
+        let second = pick_comment(CommentEvent::Grab, CommentLang::Hindi, 0, Some(first));
         assert_ne!(second, first);
+
+        let en_first = pick_comment(CommentEvent::Grab, CommentLang::English, 0, None);
+        assert!(GRAB_LINES_EN.contains(&en_first));
+
+        let en_vs = pick_comment(
+            CommentEvent::AppOpened(AppKind::VsCode),
+            CommentLang::English,
+            0,
+            None,
+        );
+        assert!(VSCODE_LINES_EN.contains(&en_vs));
     }
 
     #[test]

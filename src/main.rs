@@ -7,7 +7,7 @@ mod sprites;
 mod surfaces;
 mod win32;
 
-use comments::{AppMonitor, CommentEvent, SpeechPriority};
+use comments::{AppMonitor, COMMENT_LANG_NAMES, CommentEvent, CommentLang, SpeechPriority};
 use core::ffi::c_void;
 use core::ptr;
 use pet::{
@@ -42,6 +42,7 @@ const CMD_EXIT: usize = 3099;
 const CMD_COSTUME_BASE: usize = 3100;
 const CMD_SIZE_BASE: usize = 3200;
 const CMD_BEHAVIOR_BASE: usize = 3300;
+const CMD_LANG_BASE: usize = 3400;
 
 struct AppState {
     hwnd: HWND,
@@ -76,8 +77,12 @@ impl AppState {
         } else {
             (settings.last_x() as i32).clamp(work.left, max_x)
         };
-        let mut pet = MarioPet::new(init_x, ground_y);
-        pet.set_comments_enabled(settings.comments_enabled());
+        let pet = MarioPet::new_with_options(
+            init_x,
+            ground_y,
+            settings.comments_enabled(),
+            settings.comment_lang(),
+        );
         let now_ms = unsafe { GetTickCount64() };
         let initial_fg = unsafe { GetForegroundWindow() };
         Self {
@@ -345,6 +350,7 @@ fn show_context_menu(state: &mut AppState, screen_x: i32, screen_y: i32) {
         let costume_menu = CreatePopupMenu();
         let size_menu = CreatePopupMenu();
         let behavior_menu = CreatePopupMenu();
+        let lang_menu = CreatePopupMenu();
         if menu == 0 {
             return;
         }
@@ -430,8 +436,17 @@ fn show_context_menu(state: &mut AppState, screen_x: i32, screen_y: i32) {
                     0
                 },
             CMD_COMMENTS,
-            "Funny Hindi Comments",
+            "Show Comments",
         );
+        for (i, label) in COMMENT_LANG_NAMES.iter().enumerate() {
+            let chk = if state.settings.comment_lang() as usize == i {
+                MF_CHECKED
+            } else {
+                0
+            };
+            append_menu_str(lang_menu, MF_STRING | chk, CMD_LANG_BASE + i, label);
+        }
+        append_menu_str(menu, MF_POPUP, lang_menu as usize, "Comment Language");
         append_menu_str(
             menu,
             MF_STRING
@@ -584,6 +599,7 @@ fn handle_command(state: &mut AppState, cmd: usize) {
             next.set_behavior(old.behavior());
             next.set_topmost(old.topmost());
             next.set_comments_enabled(old.comments_enabled());
+            next.set_comment_lang(old.comment_lang());
             state.settings = next;
             save_settings(state.settings);
             manage_tray_icon(state.hwnd, state.tray_icon, NIM_MODIFY, 0);
@@ -628,6 +644,20 @@ fn handle_command(state: &mut AppState, cmd: usize) {
             state.settings.set_behavior(b);
             save_settings(state.settings);
             state.pet.wake_up(b);
+            update_anim_timer(state);
+            state.render();
+        }
+        c if (CMD_LANG_BASE..CMD_LANG_BASE + COMMENT_LANG_NAMES.len()).contains(&c) => {
+            let lang = match c - CMD_LANG_BASE {
+                1 => CommentLang::English,
+                _ => CommentLang::Hindi,
+            };
+            state.settings.set_comment_lang(lang);
+            state.settings.set_comments_enabled(true);
+            save_settings(state.settings);
+            state.pet.set_comment_lang(lang);
+            state.pet.set_comments_enabled(true);
+            state.pet.say(CommentEvent::Startup, SpeechPriority::Interactive, 76);
             update_anim_timer(state);
             state.render();
         }
